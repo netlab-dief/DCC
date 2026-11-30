@@ -5,26 +5,32 @@
 #include "airtime_estimator.h"
 #include "path_history.h"
 #include <mutex>
+#include <optional>
+#include <stdexcept>
 
 namespace cam {
 struct GeneratedCam {
     std::uint64_t version;
     Position position;
-    std::vector<std::uint8_t> frame;
+    tx::Frame frame; // Encapsulation is fixed by the GenerationBuffer transport.
     GenerationTiming::Clock::time_point generated_at, expires_at;
     Trigger trigger;
     bool low_frequency;
 
-    bool prepare_for_tx(GenerationTiming::Clock::time_point now, std::uint16_t sequence) {
-        if (frame.size() < 86 || now >= expires_at) return false;
-        const auto rt = radiotap_length(frame);
-        if (frame.size() < rt + 78) return false;
+    // Update the GN lifetime (both transports) and, on the monitor path only,
+    // the 802.11 sequence number. With OCB, mac80211 assigns the sequence:
+    // passing one there is a programming error.
+    bool prepare_for_tx(GenerationTiming::Clock::time_point now,
+                        std::optional<std::uint16_t> sequence = std::nullopt) {
+        const bool monitor = frame.encapsulation == tx::Encapsulation::radiotap_ieee80211;
+        if (monitor != sequence.has_value())
+            throw std::logic_error(monitor ? "Monitor CAM requires an 802.11 sequence number"
+                                           : "OCB CAM must not carry an application 802.11 sequence number");
+        if (now >= expires_at || !valid_layout(frame)) return false;
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(expires_at - now).count();
         if (remaining < 50) return false; // Cannot represent a smaller positive GN lifetime.
-        frame[rt + 36] = static_cast<std::uint8_t>(std::min<std::int64_t>(20, remaining / 50) << 2);
-        const auto seq = (sequence & 4095U) << 4;
-        frame[rt + 22] = seq & 255;
-        frame[rt + 23] = seq >> 8;
+        set_gn_lifetime(frame, remaining);
+        if (monitor) set_ieee80211_sequence(frame, *sequence);
         return true;
     }
 };
@@ -36,8 +42,13 @@ public:
     using Clock = GenerationTiming::Clock;
     GenerationBuffer(std::uint32_t station_id, std::array<std::uint8_t, 6> mac,
                      std::uint8_t priority = default_priority, bool force_100ms = false,
-                     Telemetry* telemetry = nullptr)
-        : station_id_(station_id), mac_(mac), priority_(priority), policy_(force_100ms), telemetry_(telemetry) {}
+                     Telemetry* telemetry = nullptr,
+                     tx::Encapsulation encapsulation = tx::Encapsulation::radiotap_ieee80211)
+        : station_id_(station_id), mac_(mac), priority_(priority), encapsulation_(encapsulation),
+          policy_(force_100ms), telemetry_(telemetry) {
+        if (priority > 7) throw std::invalid_argument("CAM priority must be in [0, 7]");
+    }
+    tx::Encapsulation encapsulation() const { return encapsulation_; }
 
     bool generate(const Position& position, Clock::time_point now, std::uint64_t wall_ms,
                   int dcc_ms, Clock::time_point source_valid_until = Clock::time_point::max()) {
@@ -62,7 +73,10 @@ public:
         decision->low_frequency = decision->low_frequency || !lf_transmitted_ || (pending_ && pending_->low_frequency);
         LowFrequencyData lf;
         lf.history = history_.points();
-        auto frame = make_frame(position, station_id_, mac_, 0, wall_ms, priority_, decision->low_frequency ? &lf : nullptr);
+        const auto* lf_data = decision->low_frequency ? &lf : nullptr;
+        auto frame = encapsulation_ == tx::Encapsulation::ethernet
+            ? make_ethernet_frame(position, station_id_, mac_, wall_ms, lf_data)
+            : make_monitor_frame(position, station_id_, mac_, 0, wall_ms, priority_, lf_data);
         // 6.1.5.1: discard a construction that missed its 50 ms budget. Leave
         // the trigger unconsumed, so the next check can construct fresh data.
         if (Clock::now() - started >= std::chrono::milliseconds(50)) {
@@ -115,6 +129,7 @@ private:
     std::uint32_t station_id_;
     std::array<std::uint8_t, 6> mac_;
     std::uint8_t priority_;
+    tx::Encapsulation encapsulation_;
     mutable std::mutex mutex_;
     GenerationPolicy policy_;
     mutable std::optional<GeneratedCam> pending_;

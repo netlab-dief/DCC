@@ -39,6 +39,31 @@ class CliTests(unittest.TestCase):
                       self.run_invalid('--cbr-source', 'survey', '--htt-debugfs-path', '/tmp'))
         self.assertIn('Percorso mancante', self.run_invalid('--cbr-source', 'htt', '--htt-debugfs-path'))
 
+    def test_cam_tx_ocb_validation(self):
+        self.assertIn('richiede --cam-static', self.run_invalid('--cam-tx-ocb', 'wlan0'))
+        self.assertIn('Interfaccia mancante per --cam-tx-ocb', self.run_invalid('--cam-static', '--cam-tx-ocb'))
+        self.assertIn('Interfaccia mancante per --cam-tx-ocb',
+                      self.run_invalid('--cam-static', '--cam-tx-ocb', '--limeric'))
+        self.assertIn('specificato più volte',
+                      self.run_invalid('--cam-static', '--cam-tx-ocb', 'a', '--cam-tx-ocb', 'b'))
+        self.assertIn('richiede --cam-tx-ocb', self.run_invalid('--cam-static', '--cam-ocb-airtime-rate', '6'))
+        for value in ('7', 'x', '', '100'):
+            with self.subTest(value=value):
+                self.assertIn('Valore non valido per --cam-ocb-airtime-rate',
+                              self.run_invalid('--cam-static', '--cam-tx-ocb', 'x', '--cam-ocb-airtime-rate', value))
+        # Absent interface: read-only validation fails before any DCC worker starts.
+        self.assertIn('not found', self.run_invalid('--cam-static', '--cam-tx-ocb', 'dcc-test-absent'))
+
+    def test_missing_monitor_placeholder(self):
+        binary = Path(__file__).resolve().parents[1] / 'dcc'
+        def run(*args):
+            result = subprocess.run([str(binary), 'unused0', '-', *args], capture_output=True, text=True, timeout=3)
+            self.assertNotEqual(result.returncode, 0)
+            return result.stdout + result.stderr
+        self.assertIn("'-' non è ammesso", run('--cam-static'))
+        self.assertIn("'-' non è ammesso", run('--dcc-net'))
+        self.assertIn("'-' non è ammesso", run('--dcc-net', '--cam-static', '--cam-tx-ocb', 'x'))
+
 
 if __name__ == '__main__':
     unittest.main()

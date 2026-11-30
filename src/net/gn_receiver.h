@@ -11,7 +11,10 @@ class GnReceiver {
 public:
     explicit GnReceiver(dccnet::State& state) : state_(state) {}
     ~GnReceiver() { stop(); }
-    void start(const std::string& radio, const std::string& survey, std::function<std::optional<CbrSample>()> local);
+    // radio: radiotap monitor used for RX; own_tx: interface whose MAC identifies
+    // our own transmissions (same as radio on the monitor TX path).
+    void start(const std::string& radio, const std::string& survey, const std::string& own_tx,
+               std::function<std::optional<CbrSample>()> local);
     void stop();
     void check();
     bool stopped() const { return stopping_.load(); }

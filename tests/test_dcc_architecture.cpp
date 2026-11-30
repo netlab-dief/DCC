@@ -208,13 +208,14 @@ void test_access_boundary() {
     access.apply(control);
     auto ticket = access.admission().reserve(500, Clock::now());
     require(ticket.packet_id && access.ready(), "valid control and power readback enable the shared gate");
-    std::vector<std::uint8_t> frame{0};
+    tx::Frame frame{tx::Encapsulation::ethernet, {0}, 0};
     bool sent = false;
     access.dispatch(frame, [&] { sent = true; }, [&](auto& packet, auto power) {
         require(power == 20.0, "NET decoration gets confirmed configured power");
-        packet[0] = 42;
+        require(packet.encapsulation == tx::Encapsulation::ethernet, "dispatch preserves the declared encapsulation");
+        packet.bytes[0] = 42;
     });
-    require(sent && frame[0] == 42, "radio dispatch decorates before enqueue under one lock");
+    require(sent && frame.bytes[0] == 42, "radio dispatch decorates before enqueue under one lock");
     access.admission().account(ticket.packet_id, 500, Clock::now());
     control.valid_until = Clock::now() - 1ms;
     access.apply(control);

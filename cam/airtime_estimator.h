@@ -1,53 +1,62 @@
 #pragma once
 
+#include "frame_ops.h"
+
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
 
 namespace cam {
-inline bool legacy_ofdm_rate(int mbps) {
-    switch (mbps) {
-    case 6: case 9: case 12: case 18: case 24: case 36: case 48: case 54: return true;
-    default: return false;
-    }
-}
+inline constexpr std::size_t fcs_bytes = 4;
+// OCB path: the kernel turns the Ethernet frame into an 802.11 data frame.
+// mac80211 builds a 3-address header (24 bytes) for OCB; a QoS Control field
+// adds 2 bytes when QoS data is used, and the driver/firmware may own the final
+// encapsulation. The estimate assumes the larger QoS header (26 bytes), plus
+// LLC/SNAP (8) replacing the 14-byte Ethernet header, and FCS (4). No 802.11
+// security or A-MSDU is assumed (unsecured GN SHB broadcast). This is an
+// assumption, not a readback of the on-air frame.
+inline constexpr std::size_t ocb_assumed_mac_header_bytes = ieee80211_qos_header_bytes;
 
-inline std::size_t radiotap_length(const std::vector<std::uint8_t>& frame) {
-    if (frame.size() < 8 || frame[0] != 0) throw std::invalid_argument("Invalid radiotap header");
-    const auto size = std::size_t(frame[2]) | (std::size_t(frame[3]) << 8);
-    if (size < 8 || size >= frame.size()) throw std::invalid_argument("Invalid radiotap length");
-    return size;
-}
-
+// OFDM legacy PPDU duration for a PSDU that already includes FCS.
 // DCC/netlink legacy values use the nominal 20 MHz rate table. At 10 MHz the
 // same modulation/coding has half that physical rate. Use 10 MHz timings as a
 // conservative default; if the radio actually uses 20 MHz, the estimate is 2x.
-inline std::uint64_t estimate_airtime_us(const std::vector<std::uint8_t>& frame,
-                                       int legacy_mbps, int channel_mhz = 10) {
+inline std::uint64_t ofdm_airtime_us(std::size_t psdu_bytes, int legacy_mbps, int channel_mhz = 10) {
     if (!legacy_ofdm_rate(legacy_mbps) || (channel_mhz != 10 && channel_mhz != 20))
         throw std::invalid_argument("Unsupported OFDM rate/channel width");
-    const auto radio_header = radiotap_length(frame);
-    const auto mac_bytes = frame.size() - radio_header;
-    if (mac_bytes > 65531) throw std::invalid_argument("Frame too large for airtime estimation");
-    // PSDU includes 802.11 headers, LLC/GN/BTP/CAM and the driver-added FCS.
-    const std::uint64_t bits = 16 + 8 * (mac_bytes + 4) + 6; // SERVICE + PSDU + TAIL.
+    if (psdu_bytes > 65535) throw std::invalid_argument("Frame too large for airtime estimation");
+    const std::uint64_t bits = 16 + 8 * psdu_bytes + 6; // SERVICE + PSDU + TAIL.
     const std::uint64_t bits_per_symbol = 4 * legacy_mbps;
     const auto symbols = (bits + bits_per_symbol - 1) / bits_per_symbol;
     const std::uint64_t scale = channel_mhz == 10 ? 2 : 1;
     return scale * (20 + 4 * symbols); // Preamble + SIGNAL + padded OFDM symbols.
 }
 
-// This sender builds minimal radiotap headers. Inject RATE explicitly to keep
-// each packet's estimated rate stable across concurrent DCC rate changes.
-inline void set_legacy_rate(std::vector<std::uint8_t>& frame, int legacy_mbps) {
-    if (!legacy_ofdm_rate(legacy_mbps)) throw std::invalid_argument("Unsupported CAM legacy rate");
-    const auto size = radiotap_length(frame);
-    if (size == 8 && frame[4] == 0 && frame[5] == 0 && frame[6] == 0 && frame[7] == 0) {
-        frame.insert(frame.begin() + 8, static_cast<std::uint8_t>(legacy_mbps * 2));
-        frame[2] = 9;
-        frame[4] = 4; // IEEE80211_RADIOTAP_RATE, units of 500 kb/s.
-    } else if (size == 9 && frame[4] == 4 && frame[5] == 0 && frame[6] == 0 && frame[7] == 0) {
-        frame[8] = static_cast<std::uint8_t>(legacy_mbps * 2);
-    } else throw std::invalid_argument("Unsupported CAM radiotap layout");
+// Monitor path: the radiotap header is not transmitted; the PSDU is the
+// injected 802.11 frame plus the driver-added FCS.
+inline std::uint64_t estimate_airtime_us(const std::vector<std::uint8_t>& frame,
+                                       int legacy_mbps, int channel_mhz = 10) {
+    const auto radio_header = radiotap_length(frame);
+    const auto mac_bytes = frame.size() - radio_header;
+    if (mac_bytes > 65531) throw std::invalid_argument("Frame too large for airtime estimation");
+    return ofdm_airtime_us(mac_bytes + fcs_bytes, legacy_mbps, channel_mhz);
+}
+
+// 802.11 PSDU length (with FCS) that the transport is expected to put on air.
+inline std::size_t estimated_psdu_bytes(const tx::Frame& frame) {
+    check_layout(frame);
+    switch (frame.encapsulation) {
+    case tx::Encapsulation::radiotap_ieee80211:
+        return frame.bytes.size() - radiotap_length(frame.bytes) + fcs_bytes;
+    case tx::Encapsulation::ethernet:
+        // Never the Ethernet length: replace DA/SA/EtherType with 802.11 + LLC/SNAP.
+        return ocb_assumed_mac_header_bytes + llc_snap_bytes +
+            (frame.bytes.size() - tx::ethernet_header_bytes) + fcs_bytes;
+    }
+    throw std::invalid_argument("Unknown CAM encapsulation");
+}
+
+inline std::uint64_t estimate_airtime_us(const tx::Frame& frame, int legacy_mbps, int channel_mhz = 10) {
+    return ofdm_airtime_us(estimated_psdu_bytes(frame), legacy_mbps, channel_mhz);
 }
 } // namespace cam

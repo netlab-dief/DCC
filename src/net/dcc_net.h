@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/tx_frame.h"
 #include "radio/cbr_sampler.h"
 #include <array>
 #include <condition_variable>
@@ -32,7 +33,11 @@ struct Snapshot {
 // SHB's four media-dependent octets, in network bit order (bit 0 is MSB).
 std::array<std::uint8_t, 4> encode(double local, double one_hop, double eirp_dbm);
 std::optional<Observation> parse(const std::vector<std::uint8_t>& radiotap_frame);
+// Monitor/radiotap frame (historical API): the GN offset is parsed from radiotap/802.11.
 void write_extension(std::vector<std::uint8_t>& frame, double local, double one_hop, double eirp_dbm);
+// Any transport: dispatch on the declared encapsulation, write at frame.gn_offset
+// after validating that the bytes match it. Ethernet frames are never parsed as radiotap.
+void write_extension(tx::Frame& frame, double local, double one_hop, double eirp_dbm);
 
 class State {
 public:

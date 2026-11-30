@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -26,7 +27,7 @@
 namespace cam {
 Sender::Sender(AirtimeGate& gate, std::string interface, Options options,
                std::function<int()> dcc_interval, std::function<int()> bitrate,
-               std::function<void(std::vector<std::uint8_t>&, const std::function<void()>&)> dispatch, std::function<bool()> network_ready)
+               std::function<void(tx::Frame&, const std::function<void()>&)> dispatch, std::function<bool()> network_ready)
     : gate_(gate), interface_(std::move(interface)), options_(std::move(options)),
       dcc_interval_(std::move(dcc_interval)), bitrate_(std::move(bitrate)), dispatch_(std::move(dispatch)), network_ready_(std::move(network_ready)),
       thread_([this] {
@@ -96,32 +97,87 @@ void checked(bool success, const char* operation) {
 } // namespace
 #endif
 
+namespace {
+#ifdef __linux__
+struct TxSocket {
+    std::unique_ptr<Fd> fd;
+    sockaddr_ll destination{};
+    std::array<std::uint8_t, 6> mac{};
+};
+
+ifreq interface_request(const std::string& name) {
+    ifreq request{};
+    if (name.empty() || name.size() >= IFNAMSIZ) throw std::runtime_error("CAM interface name invalid: '" + name + "'");
+    std::memcpy(request.ifr_name, name.c_str(), name.size() + 1);
+    return request;
+}
+
+// Historical path: radiotap injection on a monitor of the controlled PHY.
+TxSocket open_monitor(const std::string& name) {
+    TxSocket out;
+    out.fd = std::make_unique<Fd>(socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL)));
+    auto request = interface_request(name);
+    checked(ioctl(out.fd->value, SIOCGIFINDEX, &request) == 0, "CAM interface index");
+    out.destination.sll_family = AF_PACKET;
+    out.destination.sll_ifindex = request.ifr_ifindex;
+    out.destination.sll_protocol = htons(ETH_P_ALL);
+    out.destination.sll_halen = 6;
+    std::memset(out.destination.sll_addr, 255, 6);
+    checked(ioctl(out.fd->value, SIOCGIFHWADDR, &request) == 0, "CAM interface MAC");
+    if (request.ifr_hwaddr.sa_family != ARPHRD_IEEE80211_RADIOTAP)
+        throw std::runtime_error("CAM interface " + name +
+            " is not a radiotap monitor; configure a monitor on the controlled ITS PHY");
+    std::memcpy(out.mac.data(), request.ifr_hwaddr.sa_data, out.mac.size());
+    checked(ioctl(out.fd->value, SIOCGIFFLAGS, &request) == 0, "CAM interface flags");
+    if (!(request.ifr_flags & IFF_UP))
+        throw std::runtime_error("CAM monitor interface " + name + " is down");
+    return out;
+}
+
+// OCB path: the buffer is a complete Ethernet II frame; mac80211/driver add
+// the 802.11 header and LLC/SNAP. Protocol 0: TX-only, no receive queue.
+TxSocket open_ocb(const std::string& name, std::uint8_t priority) {
+    TxSocket out;
+    out.fd = std::make_unique<Fd>(socket(AF_PACKET, SOCK_RAW, 0));
+    auto request = interface_request(name);
+    checked(ioctl(out.fd->value, SIOCGIFINDEX, &request) == 0, ("CAM OCB interface " + name + " index").c_str());
+    out.destination.sll_family = AF_PACKET;
+    out.destination.sll_ifindex = request.ifr_ifindex;
+    out.destination.sll_protocol = htons(tx::ethertype_geonetworking);
+    out.destination.sll_halen = 6;
+    std::memset(out.destination.sll_addr, 255, 6);
+    checked(ioctl(out.fd->value, SIOCGIFHWADDR, &request) == 0, "CAM OCB interface MAC");
+    if (request.ifr_hwaddr.sa_family != ARPHRD_ETHER)
+        throw std::runtime_error("CAM OCB interface " + name +
+            " does not expose Ethernet frames (ARPHRD_ETHER); a monitor cannot be used with --cam-tx-ocb");
+    std::memcpy(out.mac.data(), request.ifr_hwaddr.sa_data, out.mac.size());
+    checked(ioctl(out.fd->value, SIOCGIFFLAGS, &request) == 0, "CAM OCB interface flags");
+    if (!(request.ifr_flags & IFF_UP))
+        throw std::runtime_error("CAM OCB interface " + name + " is down");
+    const int wanted = socket_priority(priority);
+    checked(setsockopt(out.fd->value, SOL_SOCKET, SO_PRIORITY, &wanted, sizeof(wanted)) == 0,
+        "CAM SO_PRIORITY (values above 6 need CAP_NET_ADMIN)");
+    int applied = -1;
+    socklen_t length = sizeof(applied);
+    checked(getsockopt(out.fd->value, SOL_SOCKET, SO_PRIORITY, &applied, &length) == 0, "CAM SO_PRIORITY readback");
+    if (applied != wanted) throw std::runtime_error("CAM SO_PRIORITY readback mismatch");
+    return out;
+}
+#endif
+} // namespace
+
 void Sender::run() {
 #ifndef __linux__
     (void)gate_;
     throw std::runtime_error("CAM radio transmission requires Linux AF_PACKET");
 #else
-    Fd radio(socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL)));
-    ifreq request{};
-    if (interface_.size() >= IFNAMSIZ) throw std::runtime_error("CAM interface name too long");
-    std::memcpy(request.ifr_name, interface_.c_str(), interface_.size() + 1);
-    checked(ioctl(radio.value, SIOCGIFINDEX, &request) == 0, "CAM interface index");
-    sockaddr_ll destination{};
-    destination.sll_family = AF_PACKET;
-    destination.sll_ifindex = request.ifr_ifindex;
-    destination.sll_protocol = htons(ETH_P_ALL);
-    destination.sll_halen = 6;
-    std::memset(destination.sll_addr, 255, 6);
-    checked(ioctl(radio.value, SIOCGIFHWADDR, &request) == 0, "CAM interface MAC");
-    if (request.ifr_hwaddr.sa_family != ARPHRD_IEEE80211_RADIOTAP)
-        throw std::runtime_error("CAM interface " + interface_ +
-            " is not a radiotap monitor; configure a monitor on the controlled ITS PHY");
-    std::array<std::uint8_t, 6> mac{};
-    std::memcpy(mac.data(), request.ifr_hwaddr.sa_data, mac.size());
-
-    checked(ioctl(radio.value, SIOCGIFFLAGS, &request) == 0, "CAM interface flags");
-    if (!(request.ifr_flags & IFF_UP))
-        throw std::runtime_error("CAM monitor interface " + interface_ + " is down");
+    const bool ocb = options_.transport == Transport::ocb_ethernet;
+    if (ocb && !legacy_ofdm_rate(options_.ocb_airtime_rate_mbps) && !options_.ocb_airtime_uses_dcc_rate)
+        throw std::invalid_argument("Unsupported OCB airtime model rate");
+    auto radio_socket = ocb ? open_ocb(interface_, options_.priority) : open_monitor(interface_);
+    auto& radio = *radio_socket.fd;
+    auto& destination = radio_socket.destination;
+    const auto mac = radio_socket.mac;
 
     std::unique_ptr<Fd> serial;
     if (!options_.gps_device.empty()) {
@@ -134,17 +190,41 @@ void Sender::run() {
         config.c_cc[VMIN] = 0; config.c_cc[VTIME] = 0;
         checked(tcsetattr(serial->value, TCSANOW, &config) == 0, "GPS configuration");
     }
-    GenerationBuffer generation(options_.station_id, mac, options_.priority, options_.force_100ms, &telemetry_);
+    GenerationBuffer generation(options_.station_id, mac, options_.priority, options_.force_100ms, &telemetry_,
+        encapsulation(options_.transport));
     std::exception_ptr tx_failure;
-    ConsoleLine() << "[CAM] " << (serial ? "GPS" : "Static") << " sender on " << interface_
+    std::ostringstream mac_text;
+    for (std::size_t i = 0; i < mac.size(); ++i)
+        mac_text << (i ? ":" : "") << std::hex << std::setw(2) << std::setfill('0') << unsigned(mac[i]);
+    ConsoleLine() << "[CAM] " << (serial ? "GPS" : "Static") << " sender; TX mode: " << to_string(options_.transport)
+              << "; TX interface " << interface_ << " (" << mac_text.str() << ")"
               << "; priority " << static_cast<unsigned>(options_.priority) << " (" << edca_queue(options_.priority) << ")"
+              << (ocb ? " via SO_PRIORITY " + std::to_string(socket_priority(options_.priority)) : " via QoS TID")
               << (options_.force_100ms ? "; generation forced every 100 ms" : "; EN 302 637-2 generation")
-              << "; checks every " << GenerationPolicy::check_ms << " ms"
-              << "; airtime estimated from DCC legacy bitrate (10 MHz model); no external bridge" << std::endl;
+              << "; checks every " << GenerationPolicy::check_ms << " ms; no external bridge" << std::endl;
+    if (ocb) {
+        ConsoleLine() << "[CAM] OCB bitrate: DCC requests the multicast rate with NL80211_CMD_SET_MCAST_RATE;"
+                  << " the per-packet on-air rate is chosen by mac80211/driver/firmware and is NOT guaranteed or read back."
+                  << " No radiotap RATE is applied." << std::endl;
+        ConsoleLine() << "[CAM] OCB airtime is ESTIMATED: 10 MHz OFDM model, PSDU = "
+                  << ocb_assumed_mac_header_bytes << " B 802.11 QoS header (assumed) + 8 B LLC/SNAP + GN/BTP/CAM + 4 B FCS, rate "
+                  << (options_.ocb_airtime_uses_dcc_rate ? std::string("= DCC-requested multicast rate (assumed honoured by the driver)")
+                                                         : std::to_string(options_.ocb_airtime_rate_mbps) + " Mb/s (worst-case bound for 5 GHz OFDM, independent of the driver rate)")
+                  << "; verified channel width " << (options_.ocb_channel_width_mhz ? std::to_string(options_.ocb_channel_width_mhz) + " MHz" : std::string("not verified"))
+                  << std::endl;
+    } else {
+        ConsoleLine() << "[CAM] Monitor bitrate: DCC legacy rate frozen per packet in radiotap RATE;"
+                  << " airtime estimated from that rate (10 MHz model)" << std::endl;
+    }
 
     std::thread transmitter([&] {
         try {
-            std::uint16_t sequence = 0;
+            std::uint16_t sequence = 0; // 802.11 sequence: monitor path only.
+            int estimate_rate = 6;
+            auto prepare = [&](GeneratedCam& packet) {
+                return ocb ? packet.prepare_for_tx(AirtimeGate::Clock::now())
+                           : packet.prepare_for_tx(AirtimeGate::Clock::now(), sequence);
+            };
             while (!stopping_) {
                 std::optional<GeneratedCam> selected;
                 auto selected_since = AirtimeGate::Clock::now();
@@ -154,33 +234,42 @@ void Sender::run() {
                     auto enqueue = [&] {
                         // NET dispatch may wait for an in-flight power update.
                         // Recheck expiry and lifetime after that wait, under its lock.
-                        if (!selected->prepare_for_tx(AirtimeGate::Clock::now(), sequence))
+                        if (!prepare(*selected))
                             throw std::runtime_error("CAM expired after admission; reservation remains closed");
                         injected_at = AirtimeGate::Clock::now();
-                        const auto written = sendto(radio.value, selected->frame.data(), selected->frame.size(), 0,
+                        const auto& bytes = selected->frame.bytes;
+                        const auto written = sendto(radio.value, bytes.data(), bytes.size(), 0,
                             reinterpret_cast<sockaddr*>(&destination), sizeof(destination));
                         checked(written >= 0, "CAM send");
-                        if (written != static_cast<ssize_t>(selected->frame.size()))
+                        if (written != static_cast<ssize_t>(bytes.size()))
                             throw std::runtime_error("Incomplete CAM driver enqueue");
                     };
                     if (dispatch_) dispatch_(selected->frame, enqueue);
                     else enqueue();
+                    // sendto() success: handed to the kernel, not a PHY TX confirmation.
                     telemetry_.submitted(
                         std::chrono::duration<double, std::milli>(injected_at - selected->generated_at).count(),
                         std::chrono::duration<double, std::milli>(injected_at - selected_since).count());
                     generation.submitted(selected->version);
-                    ++sequence;
+                    if (!ocb) ++sequence;
                 }, stopping_, [&] {
                     if (network_ready_ && !network_ready_()) return false;
                     const auto previous_version = selected ? selected->version : 0;
                     selected = generation.latest(AirtimeGate::Clock::now());
                     if (selected && selected->version != previous_version) selected_since = AirtimeGate::Clock::now();
                     if (!selected) return false;
-                    set_legacy_rate(selected->frame, bitrate_ ? bitrate_() : 6);
-                    return selected->prepare_for_tx(AirtimeGate::Clock::now(), sequence);
+                    const int dcc_rate = bitrate_ ? bitrate_() : 6;
+                    if (ocb) {
+                        estimate_rate = ocb_airtime_rate(options_, dcc_rate);
+                    } else {
+                        set_legacy_rate(selected->frame, dcc_rate);
+                        estimate_rate = radiotap_legacy_rate(selected->frame);
+                    }
+                    return prepare(*selected);
                 }, [&] {
-                    // RATE is frozen in the selected frame for this ADMIT.
-                    return estimate_airtime_us(selected->frame, selected->frame[8] / 2);
+                    // Monitor: RATE is frozen in the selected frame for this ADMIT.
+                    // OCB: modelled rate, frozen for this ADMIT (see startup log).
+                    return estimate_airtime_us(selected->frame, estimate_rate);
                 }, &telemetry_);
                 if (!sent) break;
                 generation.transmitted(*selected);

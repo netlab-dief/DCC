@@ -71,8 +71,8 @@ int DccAccess::bitrate_mbps() const {
     return bitrate_;
 }
 
-void DccAccess::dispatch(std::vector<std::uint8_t>& frame, const std::function<void()>& enqueue,
-    const std::function<void(std::vector<std::uint8_t>&, std::optional<double>)>& decorate) {
+void DccAccess::dispatch(tx::Frame& frame, const std::function<void()>& enqueue,
+    const std::function<void(tx::Frame&, std::optional<double>)>& decorate) {
     std::lock_guard<std::mutex> lock(radio_mutex_);
     const auto now = dcc::Clock::now();
     const auto local = sampler_.latest();

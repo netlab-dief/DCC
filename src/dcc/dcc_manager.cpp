@@ -9,10 +9,12 @@
 
 DccManager::DccManager(std::string interface, std::string interface_radiotap,
     int initial_interval_ms, bool use_fake_cbr, bool use_dcc_net, double eirp_offset_db,
-    CbrSourceOptions cbr_source)
+    CbrSourceOptions cbr_source, std::string ocb_tx_interface)
     : interface_(std::move(interface)), interface_radiotap_(std::move(interface_radiotap)),
+      ocb_tx_interface_(std::move(ocb_tx_interface)),
       use_dcc_net_(use_dcc_net), eirp_offset_db_(eirp_offset_db),
-      access_(make_linux_dcc_radio(interface_, interface_radiotap_, use_fake_cbr, std::move(cbr_source)), use_dcc_net),
+      access_(make_linux_dcc_radio(interface_, interface_radiotap_, use_fake_cbr, std::move(cbr_source),
+          ocb_tx_interface_), use_dcc_net),
       network_([this] { return cross_.network_input(access_.local_sample()); },
                [this] { return cross_.resources(access_.feedback(), dcc::Clock::now()); }),
       current_interval_ms_(initial_interval_ms) {
@@ -85,7 +87,8 @@ void DccManager::start_worker(dcc::Mode mode) {
             net_log_.flush();
         }
         access_.start();
-        if (use_dcc_net_) network_.start(interface_radiotap_, interface_);
+        // RX stays on the radiotap monitor; own frames are recognised by the TX MAC.
+        if (use_dcc_net_) network_.start(interface_radiotap_, interface_, ocb_tx_interface_);
         controller_ = std::thread([this] {
             try { control_loop(); }
             catch (...) {
@@ -132,8 +135,16 @@ void DccManager::stop() {
 void DccManager::start_cam(const cam::Options& options) {
     if (!options.enabled || cam_sender_) return;
     if (!controller_.joinable() || stopping_) throw std::runtime_error("Start DCC before CAM sender");
+    const bool ocb = options.transport == cam::Transport::ocb_ethernet;
+    // Radio control (power/multicast rate) and DCC_NET own-address filtering
+    // were bound to the OCB interface at construction: they must match.
+    if (ocb && (options.ocb_interface.empty() || options.ocb_interface != ocb_tx_interface_))
+        throw std::invalid_argument("CAM OCB interface must match the DCC radio control interface");
+    if (!ocb && !ocb_tx_interface_.empty())
+        throw std::invalid_argument("DCC configured for OCB TX but CAM uses the monitor transport");
     cam_telemetry_log_ = std::make_unique<cam::TelemetryLog>("cam_telemetry_estimated_log.csv");
-    cam_sender_ = std::make_unique<cam::Sender>(access_.admission(), interface_radiotap_, options,
+    cam_sender_ = std::make_unique<cam::Sender>(access_.admission(),
+        ocb ? options.ocb_interface : interface_radiotap_, options,
         [this] { return DccFacilities::cam_generation_interval_ms(
             cross_.resources(access_.feedback(), dcc::Clock::now())); },
         [this] { return access_.bitrate_mbps(); },
@@ -204,12 +215,13 @@ bool DccManager::ready() const {
         (!use_dcc_net_ || network_.ready());
 }
 
-void DccManager::dispatch(std::vector<std::uint8_t>& frame, const std::function<void()>& enqueue) {
+void DccManager::dispatch(tx::Frame& frame, const std::function<void()>& enqueue) {
     access_.dispatch(frame, enqueue, [this](auto& packet, auto power) {
         if (stopping_ || !cross_.snapshot(dcc::Clock::now()).access.valid)
             throw std::runtime_error("DCC_CROSS control expired after admission");
         if (use_dcc_net_) {
             if (!power) throw std::runtime_error("DCC_NET requires confirmed TX power");
+            // Writes the SHB DCC-MCO field at the frame's declared GN offset.
             network_.decorate(packet, *power + eirp_offset_db_);
         }
     });

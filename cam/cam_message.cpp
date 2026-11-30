@@ -161,20 +161,11 @@ const char* edca_queue(std::uint8_t priority) {
     return queues[priority];
 }
 
-std::vector<std::uint8_t> make_frame(const Position& p, std::uint32_t station_id,
-    const std::array<std::uint8_t, 6>& mac, std::uint16_t sequence, std::uint64_t timestamp,
-    std::uint8_t priority, const LowFrequencyData* low_frequency) {
-    if (priority > 7) throw std::invalid_argument("CAM priority must be in [0, 7]");
+std::vector<std::uint8_t> make_gn_packet(const Position& p, std::uint32_t station_id,
+    const std::array<std::uint8_t, 6>& mac, std::uint64_t timestamp, const LowFrequencyData* low_frequency) {
     const auto payload = encode(p, station_id, timestamp, low_frequency);
-    // Minimal radiotap header; rate selection remains under the DCC radio policy.
-    std::vector<std::uint8_t> out{0, 0, 8, 0, 0, 0, 0, 0, 0x88, 0, 0, 0};
-    out.insert(out.end(), 6, 255); // Broadcast destination.
-    out.insert(out.end(), mac.begin(), mac.end());
-    out.insert(out.end(), 6, 255); // BSSID.
-    const unsigned seq = (sequence & 4095) << 4;
-    out.push_back(seq & 255); out.push_back(seq >> 8);
-    // mac80211 selects the EDCA queue from the injected QoS frame's TID.
-    out.insert(out.end(), {priority, 0, 0xaa, 0xaa, 3, 0, 0, 0, 0x89, 0x47});
+    std::vector<std::uint8_t> out;
+    out.reserve(gn_btp_header_bytes + payload.size());
     // GeoNetworking single-hop broadcast, BTP-B; explicit network byte order.
     // CAM maximum GN lifetime: 1000 ms = 20 units of 50 ms.
     out.insert(out.end(), {0x11, 0, 0x50, 1, 0x20, 0x50, traffic_class, 0});
@@ -200,5 +191,44 @@ std::vector<std::uint8_t> make_frame(const Position& p, std::uint32_t station_id
     be16(out, 2001); be16(out, 0); // CAM BTP destination port.
     out.insert(out.end(), payload.begin(), payload.end());
     return out;
+}
+
+tx::Frame make_monitor_frame(const Position& p, std::uint32_t station_id,
+    const std::array<std::uint8_t, 6>& mac, std::uint16_t sequence, std::uint64_t timestamp,
+    std::uint8_t priority, const LowFrequencyData* low_frequency) {
+    if (priority > 7) throw std::invalid_argument("CAM priority must be in [0, 7]");
+    const auto gn = make_gn_packet(p, station_id, mac, timestamp, low_frequency);
+    // Minimal radiotap header; rate selection remains under the DCC radio policy.
+    tx::Frame frame{tx::Encapsulation::radiotap_ieee80211, {0, 0, 8, 0, 0, 0, 0, 0, 0x88, 0, 0, 0}, 0};
+    auto& out = frame.bytes;
+    out.insert(out.end(), 6, 255); // Broadcast destination.
+    out.insert(out.end(), mac.begin(), mac.end());
+    out.insert(out.end(), 6, 255); // BSSID.
+    const unsigned seq = (sequence & 4095) << 4;
+    out.push_back(seq & 255); out.push_back(seq >> 8);
+    // mac80211 selects the EDCA queue from the injected QoS frame's TID.
+    out.insert(out.end(), {priority, 0, 0xaa, 0xaa, 3, 0, 0, 0, 0x89, 0x47});
+    frame.gn_offset = out.size();
+    out.insert(out.end(), gn.begin(), gn.end());
+    return frame;
+}
+
+tx::Frame make_ethernet_frame(const Position& p, std::uint32_t station_id,
+    const std::array<std::uint8_t, 6>& mac, std::uint64_t timestamp, const LowFrequencyData* low_frequency) {
+    const auto gn = make_gn_packet(p, station_id, mac, timestamp, low_frequency);
+    tx::Frame frame{tx::Encapsulation::ethernet, {}, tx::ethernet_header_bytes};
+    auto& out = frame.bytes;
+    out.reserve(tx::ethernet_header_bytes + gn.size());
+    out.insert(out.end(), 6, 255);                 // Broadcast destination.
+    out.insert(out.end(), mac.begin(), mac.end()); // OCB interface MAC.
+    be16(out, tx::ethertype_geonetworking);        // Network byte order.
+    out.insert(out.end(), gn.begin(), gn.end());
+    return frame;
+}
+
+std::vector<std::uint8_t> make_frame(const Position& p, std::uint32_t station_id,
+    const std::array<std::uint8_t, 6>& mac, std::uint16_t sequence, std::uint64_t timestamp,
+    std::uint8_t priority, const LowFrequencyData* low_frequency) {
+    return make_monitor_frame(p, station_id, mac, sequence, timestamp, priority, low_frequency).bytes;
 }
 } // namespace cam

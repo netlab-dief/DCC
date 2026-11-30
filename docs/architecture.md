@@ -101,7 +101,11 @@ mutexes. No controller or NET-state lock is held during radio I/O. Cached radio
 requests avoid repeated Netlink configuration for unchanged values. NET requires
 configured-power readback before admission. A failed configuration/readback
 closes admission and propagates through `check_cam()` even with CAM disabled.
-Rate configuration targets the survey/power interface. OCB uses the multicast
+Rate configuration targets the survey/power interface, or the OCB TX interface
+with `--cam-tx-ocb` (power and multicast rate are per virtual interface).
+CAM frames carry an explicit `tx::Frame` encapsulation (radiotap/802.11 or
+Ethernet) and GN offset; DCC-MCO decoration and lifetime updates use that offset,
+and radiotap/sequence operations are monitor-only. OCB uses the multicast
 rate command for broadcast traffic; other modes use the legacy bitrate mask.
 Rate errors propagate just like power errors. Netlink send/receive
 waits have checked 80 ms socket timeouts, including family resolution. ACK success

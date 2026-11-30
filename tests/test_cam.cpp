@@ -323,10 +323,10 @@ void test_generation_buffer() {
     cam::GenerationBuffer buffer(4316, mac);
     require(buffer.generate(p, start, 100000, 50), "construct initial CAM before radio admission");
     auto first = *buffer.latest(start);
-    require(first.low_frequency && first.frame[32] == 3, "first pending CAM includes LF and CAM priority");
-    require(first.prepare_for_tx(start + 250ms, 4097) && first.frame[44] == (15 << 2) && first.frame[30] == 16,
+    require(first.low_frequency && first.frame.bytes[32] == 3, "first pending CAM includes LF and CAM priority");
+    require(first.prepare_for_tx(start + 250ms, 4097) && first.frame.bytes[44] == (15 << 2) && first.frame.bytes[30] == 16,
         "TX preparation subtracts queue age and wraps sequence counter");
-    require(first.prepare_for_tx(start + 950ms, 1) && first.frame[44] == 4, "last representable 50 ms lifetime");
+    require(first.prepare_for_tx(start + 950ms, 1) && first.frame.bytes[44] == 4, "last representable 50 ms lifetime");
     require(!first.prepare_for_tx(start + 951ms, 1), "near-expired packet cannot reach driver with overstated lifetime");
     require(!buffer.generate(p, start + 100ms, 100100, 50), "stationary producer waits 1 second");
     require(buffer.generate(p, start + 1000ms, 101000, 50), "generation continues even without driver submissions");
@@ -423,10 +423,10 @@ void test_concise_history_in_cam() {
     cam::Position p;
     const int initial_latitude = p.latitude;
     auto decode_history = [&](const cam::GeneratedCam& packet, int count) {
-        const auto offset = cam::radiotap_length(packet.frame) + 78;
+        const auto offset = cam::radiotap_length(packet.frame.bytes) + 78;
         CAM_t* decoded = nullptr;
         require(uper_decode_complete(nullptr, &asn_DEF_CAM, reinterpret_cast<void**>(&decoded),
-                    packet.frame.data() + offset, packet.frame.size() - offset).code == RC_OK,
+                    packet.frame.bytes.data() + offset, packet.frame.bytes.size() - offset).code == RC_OK,
                 "selected path history decodes from full CAM frame");
         const auto* lf = decoded->cam.camParameters.lowFrequencyContainer;
         require(lf && lf->choice.basicVehicleContainerLowFrequency.pathHistory.list.count == count,
@@ -634,7 +634,7 @@ void test_airtime_estimation() {
     buffer.generate(p, start, 100000, 100);
     auto packet = *buffer.latest(start);
     cam::set_legacy_rate(packet.frame, 12);
-    require(packet.prepare_for_tx(start, 7) && packet.frame[31] == 0x70 && packet.frame[45] == 0x50 && packet.frame[33] == 3,
+    require(packet.prepare_for_tx(start, 7) && packet.frame.bytes[31] == 0x70 && packet.frame.bytes[45] == 0x50 && packet.frame.bytes[33] == 3,
         "sequence, lifetime and priority offsets account for inserted RATE field");
 
     for (int rate : {0, -1, 3, 7, 1000}) {
@@ -663,6 +663,116 @@ void test_airtime_estimation() {
         telemetry.snapshot().estimated_airtime_us == 760 && telemetry.snapshot().tx_errors == 0,
         "all packets accounted from their own bitrate estimates without fabricated confirmations");
 }
+
+// --cam-tx-ocb: Ethernet framing, shared GN/BTP/CAM payload, lifetime and the
+// absence of any radiotap/802.11 manipulation on the OCB path.
+void test_ocb_ethernet_frame() {
+    using namespace std::chrono_literals;
+    const std::array<std::uint8_t, 6> mac{0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    cam::Position p;
+    p.speed = 514; p.heading = 1234;
+    const auto gn = cam::make_gn_packet(p, 123456, mac, 0x12345678);
+    const auto eth = cam::make_ethernet_frame(p, 123456, mac, 0x12345678);
+    const auto mon = cam::make_monitor_frame(p, 123456, mac, 7, 0x12345678);
+    require(mon.bytes == cam::make_frame(p, 123456, mac, 7, 0x12345678), "monitor frame byte-identical to historical make_frame");
+    require(mon.encapsulation == tx::Encapsulation::radiotap_ieee80211 && mon.gn_offset == 8 + 26 + 8,
+        "monitor frame declares radiotap encapsulation and GN offset");
+    require(eth.encapsulation == tx::Encapsulation::ethernet && eth.gn_offset == 14, "Ethernet frame declares its encapsulation");
+    require(std::all_of(eth.bytes.begin(), eth.bytes.begin() + 6, [](auto b) { return b == 0xff; }), "broadcast destination MAC");
+    require(std::equal(mac.begin(), mac.end(), eth.bytes.begin() + 6), "source MAC is the OCB interface MAC");
+    require(eth.bytes[12] == 0x89 && eth.bytes[13] == 0x47, "EtherType 0x8947 in network byte order");
+    require(eth.bytes.size() == 14 + gn.size() && std::equal(gn.begin(), gn.end(), eth.bytes.begin() + 14),
+        "Ethernet payload is exactly the shared GN SHB + BTP-B + CAM packet: no radiotap, 802.11 or LLC/SNAP");
+    require(std::equal(gn.begin(), gn.end(), mon.bytes.begin() + mon.gn_offset) && mon.bytes.size() == mon.gn_offset + gn.size(),
+        "monitor frame carries the same GN/BTP/CAM bytes");
+    require(eth.bytes[14] == 0x11 && eth.bytes[14 + 2] == 0x50 && eth.bytes[14 + 5] == 0x50 &&
+            eth.bytes[14 + 6] == cam::traffic_class, "GN Basic/Common SHB header with 1000 ms lifetime and TC2");
+    require(std::equal(mac.begin(), mac.end(), eth.bytes.begin() + 14 + 14), "GN address MID is the OCB MAC");
+    require(eth.bytes[14 + 40] == 0x07 && eth.bytes[14 + 41] == 0xd1, "BTP-B destination port 2001");
+    CAM_t* decoded = nullptr;
+    const auto cam_at = 14 + cam::gn_btp_header_bytes;
+    require(uper_decode_complete(nullptr, &asn_DEF_CAM, reinterpret_cast<void**>(&decoded),
+        eth.bytes.data() + cam_at, eth.bytes.size() - cam_at).code == RC_OK && decoded &&
+        decoded->header.stationID == 123456, "UPER CAM decodes from the Ethernet frame");
+    ASN_STRUCT_FREE(asn_DEF_CAM, decoded);
+
+    // OCB path: radiotap/802.11 operations are refused, bytes untouched.
+    auto untouched = eth;
+    bool rate = false, sequence = false, rt = false;
+    try { cam::set_legacy_rate(untouched, 12); } catch (const std::logic_error&) { rate = true; }
+    try { cam::set_ieee80211_sequence(untouched, 1); } catch (const std::logic_error&) { sequence = true; }
+    try { cam::radiotap_legacy_rate(untouched); } catch (const std::logic_error&) { rt = true; }
+    require(rate && sequence && rt && untouched.bytes == eth.bytes, "OCB frame never receives radiotap RATE or 802.11 sequence");
+    // Encapsulation is declared, not detected: mismatched bytes are rejected.
+    tx::Frame lying{tx::Encapsulation::ethernet, mon.bytes, mon.gn_offset};
+    require(!cam::valid_layout(lying), "radiotap bytes declared as Ethernet are rejected");
+    tx::Frame lying_monitor{tx::Encapsulation::radiotap_ieee80211, eth.bytes, eth.gn_offset};
+    require(!cam::valid_layout(lying_monitor), "Ethernet bytes declared as radiotap are rejected");
+
+    // Airtime: same PSDU as the monitor frame, never the Ethernet length.
+    require(cam::estimated_psdu_bytes(eth) == 26 + 8 + gn.size() + 4, "OCB PSDU = QoS header + LLC/SNAP + GN + FCS");
+    require(cam::estimated_psdu_bytes(eth) != eth.bytes.size() + 4, "Ethernet length is not used as radio length");
+    for (int r : {6, 12, 24})
+        require(cam::estimate_airtime_us(eth, r) == cam::estimate_airtime_us(mon.bytes, r) &&
+                cam::estimate_airtime_us(eth, r) == cam::estimate_airtime_us(mon, r),
+            "OCB and monitor estimates agree for the same CAM");
+    require(cam::estimate_airtime_us(eth, 6) >= cam::ofdm_airtime_us(eth.bytes.size() + 4, 6),
+        "OCB estimate includes 802.11 + LLC/SNAP overhead beyond the Ethernet header");
+    cam::Options options;
+    require(options.transport == cam::Transport::monitor_radiotap && !options.ocb_airtime_uses_dcc_rate &&
+            cam::ocb_airtime_rate(options, 24) == 6, "default OCB airtime model uses the 6 Mb/s worst-case rate");
+    options.ocb_airtime_uses_dcc_rate = true;
+    require(cam::ocb_airtime_rate(options, 24) == 24, "explicit dcc option models the requested multicast rate");
+    require(cam::socket_priority(0) == 256 && cam::socket_priority(3) == 259 && cam::socket_priority(7) == 263,
+        "SO_PRIORITY uses cfg80211's explicit 802.1D range 256..263");
+    bool bad_priority = false;
+    try { cam::socket_priority(8); } catch (const std::invalid_argument&) { bad_priority = true; }
+    require(bad_priority, "invalid SO_PRIORITY user priority rejected");
+
+    // DCC-NET decoration honours the declared encapsulation.
+    auto net_eth = eth;
+    dccnet::write_extension(net_eth, 0.5, 0.75, 23);
+    for (std::size_t i = 0; i < eth.bytes.size(); ++i)
+        if (i < 14 + 36 || i > 14 + 39) require(net_eth.bytes[i] == eth.bytes[i], "DCC-MCO patch preserves Ethernet frame");
+    require(net_eth.bytes[14 + 36] == 127 && net_eth.bytes[14 + 37] == 191 && net_eth.bytes[14 + 38] == (23 << 3),
+        "DCC-MCO written at the Ethernet GN offset");
+    auto net_mon = mon;
+    cam::set_legacy_rate(net_mon, 12);
+    auto legacy = net_mon.bytes;
+    dccnet::write_extension(net_mon, 0.5, 0.75, 23);
+    dccnet::write_extension(legacy, 0.5, 0.75, 23);
+    require(net_mon.bytes == legacy && net_mon.gn_offset == 9 + 34, "monitor Frame decoration equals historical path after RATE insertion");
+    auto broken = eth;
+    broken.bytes[13] = 0x00;
+    bool rejected = false;
+    try { dccnet::write_extension(broken, 0.5, 0.75, 23); } catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected, "DCC-NET refuses an Ethernet frame without EtherType 0x8947");
+
+    // Generation buffer: GN lifetime updated in both transports; sequence only on monitor.
+    const cam::GenerationBuffer::Clock::time_point start{};
+    cam::GenerationBuffer ocb(4316, mac, 6, false, nullptr, tx::Encapsulation::ethernet);
+    require(ocb.encapsulation() == tx::Encapsulation::ethernet && ocb.generate(p, start, 100000, 100), "OCB generation");
+    auto packet = *ocb.latest(start);
+    require(packet.frame.encapsulation == tx::Encapsulation::ethernet && packet.frame.bytes[12] == 0x89, "OCB buffer builds Ethernet");
+    const auto before = packet.frame.bytes;
+    require(packet.prepare_for_tx(start + 250ms) && packet.frame.bytes[14 + 2] == (15 << 2), "OCB GN lifetime reflects queue age");
+    for (std::size_t i = 0; i < before.size(); ++i)
+        if (i != 14 + 2) require(packet.frame.bytes[i] == before[i], "OCB TX preparation only changes the GN lifetime");
+    require(packet.prepare_for_tx(start + 950ms) && packet.frame.bytes[16] == 4, "OCB last representable lifetime");
+    require(!packet.prepare_for_tx(start + 951ms), "OCB near-expired CAM not sent");
+    bool misuse = false;
+    try { packet.prepare_for_tx(start, 3); } catch (const std::logic_error&) { misuse = true; }
+    require(misuse, "OCB path refuses an application 802.11 sequence number");
+    cam::GenerationBuffer monitor(4316, mac);
+    require(monitor.generate(p, start, 100000, 100), "monitor generation");
+    auto monitor_packet = *monitor.latest(start);
+    misuse = false;
+    try { monitor_packet.prepare_for_tx(start); } catch (const std::logic_error&) { misuse = true; }
+    require(misuse, "monitor path requires an 802.11 sequence number");
+    require(monitor_packet.prepare_for_tx(start + 250ms, 9) &&
+            monitor_packet.frame.bytes[monitor_packet.frame.gn_offset + 2] == (15 << 2) &&
+            monitor_packet.frame.bytes[30] == 0x90, "monitor lifetime and sequence via declared offsets");
+}
 } // namespace
 int main() {
     test_its_clock();
@@ -674,5 +784,6 @@ int main() {
     test_forced_generation();
     test_cam_telemetry();
     test_airtime_estimation();
+    test_ocb_ethernet_frame();
     std::cout << "CAM tests passed\n";
 }

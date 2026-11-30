@@ -149,7 +149,9 @@ Reactive control with CAM and DCC_NET disabled is the default.
 | `--cam-static` | Off | Enable CAMs from the bundled stationary sample position |
 | `--cam-gps <device>` | Off | Enable CAMs from a 9600-baud GPS serial device using GPRMC/GNRMC |
 | `--cam-station-id <id>` | `4316` | Unsigned 32-bit CAM station ID, 0–4294967295 |
-| `--cam-priority <0-7>` | `3` | QoS TID / user priority for injected CAM frames |
+| `--cam-priority <0-7>` | `3` | QoS TID / user priority for injected CAM frames; with `--cam-tx-ocb`, passed as `SO_PRIORITY` 256+UP |
+| `--cam-tx-ocb <if>` | Off (monitor) | Send CAMs as Ethernet frames (EtherType 0x8947) on OCB interface `<if>` instead of radiotap injection; requires a CAM source; power/bitrate then target `<if>`; see [CAM over OCB](cam-ocb-transport.md) |
+| `--cam-ocb-airtime-rate dcc\|6\|9\|12\|18\|24\|36\|48\|54` | `6` | Rate used by the OCB airtime **estimate** (the per-packet rate is not guaranteed); `dcc` assumes the requested multicast rate is honoured; requires `--cam-tx-ocb` |
 | `--cam-force-100ms` | Off | Force nominal 100 ms generation; requires a CAM source |
 | `--cbr-source survey\|htt` | `survey` | Local CBR backend: nl80211 survey deltas, or ath11k HTT CCA 100 ms windows ([HTT backend](cbr-htt.md)); given at most once; no fallback between backends |
 | `--htt-debugfs-path <dir>` | Auto | ath11k pdev debugfs directory (e.g. `/sys/kernel/debug/ath11k/pci-0000:01:00.0/mac0`); requires `--cbr-source htt` |
@@ -158,7 +160,9 @@ Reactive control with CAM and DCC_NET disabled is the default.
 Choose at most one CAM source. Repeated source selections are rejected, including
 repeating the same source option. Station ID and priority only affect an enabled
 CAM sender. Unknown options and missing or invalid option values are rejected.
-Both interface arguments remain mandatory in synthetic-CBR mode.
+Both interface arguments remain mandatory in synthetic-CBR mode. The second
+may be `-` (no monitor) only when no monitor is used: not with radiotap CAMs or
+`--dcc-net`.
 
 ## Running DCC
 
@@ -187,6 +191,18 @@ sudo ./dcc wlan0 wlan2 --cam-static --cam-force-100ms
 # GPS, forced generation and explicit default priority
 sudo ./dcc wlan0 wlan2 --cam-gps /dev/ttyACM0 --cam-force-100ms --cam-priority 3
 ```
+
+The examples above inject through the monitor. To send through an OCB
+interface instead, without a monitor, add `--cam-tx-ocb`:
+
+```bash
+sudo ./dcc wlan0 - --cam-static --cam-tx-ocb wlan0
+sudo ./dcc wlan0 - --limeric --cam-gps /dev/ttyACM0 --cam-tx-ocb wlan0
+```
+
+DCC first checks (read-only) that `wlan0` is UP, Ethernet-type, in OCB mode and
+joined to a 5 GHz 10/20 MHz channel, and that the CBR (and DCC_NET monitor)
+interfaces share its PHY and channel. See [CAM over OCB](cam-ocb-transport.md).
 
 Normal generation checks conditions every nominal 10 ms. The first CAM is
 produced when source data become valid. A stationary source then generates at

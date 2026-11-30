@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/tx_frame.h"
 #include "dcc/airtime_gate.h"
 #include <functional>
 #include <memory>
@@ -33,8 +34,9 @@ public:
 
     // Serialize radio configuration, optional GN decoration and driver enqueue.
     // The decoration callback receives confirmed configured power, never an assumption.
-    void dispatch(std::vector<std::uint8_t>& frame, const std::function<void()>& enqueue,
-        const std::function<void(std::vector<std::uint8_t>&, std::optional<double>)>& decorate = {});
+    // The frame keeps its declared encapsulation; decorators must honour it.
+    void dispatch(tx::Frame& frame, const std::function<void()>& enqueue,
+        const std::function<void(tx::Frame&, std::optional<double>)>& decorate = {});
 private:
     std::unique_ptr<DccRadio> radio_;
     bool require_power_readback_;

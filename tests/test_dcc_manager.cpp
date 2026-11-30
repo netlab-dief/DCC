@@ -34,7 +34,7 @@ struct WorkingDirectory {
 };
 }
 // Link the real manager/composition with simulated hardware, on macOS or Linux.
-std::unique_ptr<DccRadio> make_linux_dcc_radio(std::string, std::string, bool, CbrSourceOptions) {
+std::unique_ptr<DccRadio> make_linux_dcc_radio(std::string, std::string, bool, CbrSourceOptions, std::string) {
     return std::make_unique<FakeRadio>();
 }
 int main() {
@@ -51,6 +51,24 @@ int main() {
         require(eventually([&] { manager.check_cam(); return manager.get_current_interval_ms() == 1000; }),
             "manager can restart with the adaptive controller and reset pairing");
         manager.stop();
+        {
+            // --cam-tx-ocb: radio control is bound to the OCB interface; the CAM
+            // transport must match it before any socket is opened.
+            DccManager ocb("survey", "-", 100, false, false, 0, {}, "ocb0");
+            ocb.start();
+            cam::Options options;
+            options.enabled = true;
+            options.transport = cam::Transport::ocb_ethernet;
+            options.ocb_interface = "ocb1";
+            bool rejected = false;
+            try { ocb.start_cam(options); } catch (const std::invalid_argument&) { rejected = true; }
+            require(rejected, "CAM OCB interface must equal the radio-control interface");
+            options.transport = cam::Transport::monitor_radiotap;
+            rejected = false;
+            try { ocb.start_cam(options); } catch (const std::invalid_argument&) { rejected = true; }
+            require(rejected, "monitor CAM transport refused when DCC was configured for OCB TX");
+            ocb.stop();
+        }
         fail_radio = true;
         manager.start();
         bool propagated = eventually([&] {

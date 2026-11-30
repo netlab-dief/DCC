@@ -2,9 +2,9 @@
 #include <cmath>
 #include <stdexcept>
 
-void DccNetwork::start(const std::string& monitor, const std::string& survey) {
+void DccNetwork::start(const std::string& monitor, const std::string& survey, const std::string& own_tx) {
     if (!local_ || !resources_) throw std::invalid_argument("DCC_NET requires CROSS interfaces");
-    receiver_.start(monitor, survey, [this] {
+    receiver_.start(monitor, survey, own_tx.empty() ? monitor : own_tx, [this] {
         const auto input = local_();
         if (input.aggregation_target != dccnet::State::target)
             throw std::runtime_error("DCC_NET/CROSS aggregation target mismatch");
@@ -19,7 +19,7 @@ bool DccNetwork::ready() const {
         channel_resources().valid;
 }
 
-void DccNetwork::decorate(std::vector<std::uint8_t>& frame, double confirmed_eirp_dbm) const {
+void DccNetwork::decorate(tx::Frame& frame, double confirmed_eirp_dbm) const {
     const auto local = local_().local;
     const auto net = state_.snapshot();
     const auto now = dcc::Clock::now();

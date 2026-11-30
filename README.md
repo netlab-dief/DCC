@@ -71,8 +71,21 @@ sudo ./dcc <network_interface> <radiotap_interface> [options]
 
 | Argument | Role |
 | --- | --- |
-| `network_interface`, e.g. `wlan0` | CBR measurement (survey or HTT backend), TX power and legacy bitrate configuration |
-| `radiotap_interface`, e.g. `wlan2` | CAM injection and optional DCC_NET reception |
+| `network_interface`, e.g. `wlan0` | CBR measurement (survey or HTT backend), TX power and legacy bitrate configuration (with `--cam-tx-ocb`, power/bitrate go to the OCB interface instead) |
+| `radiotap_interface`, e.g. `wlan2`, or `-` | CAM injection and optional DCC_NET reception; `-` when no monitor is needed (`--cam-tx-ocb` without `--dcc-net`) |
+
+CAM frames have two transports. By default they are injected on the monitor via
+radiotap, as before. `--cam-tx-ocb <if>` sends them instead as Ethernet frames
+(EtherType 0x8947) on an OCB interface:
+
+```bash
+sudo ./dcc wlan0 wlan2 --cam-static                     # monitor + radiotap (default)
+sudo ./dcc wlan0 - --cam-static --cam-tx-ocb wlan0      # OCB Ethernet, no monitor
+sudo ./dcc wlan0 wlan2 --dcc-net --cam-static --cam-tx-ocb wlan0
+```
+
+See [CAM over OCB](docs/cam-ocb-transport.md) for validation, bitrate, priority,
+airtime assumptions and the hardware checks still pending.
 
 Power and bitrate target the first interface. OCB uses the multicast-rate command;
 other modes use a 5 GHz legacy mask. The second argument is only for radiotap I/O.

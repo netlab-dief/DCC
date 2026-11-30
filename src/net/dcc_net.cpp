@@ -17,6 +17,14 @@ unsigned be16(const std::vector<std::uint8_t>& b, std::size_t p) {
 std::uint32_t be32(const std::vector<std::uint8_t>& b, std::size_t p) {
     return (std::uint32_t(be16(b, p)) << 16) | be16(b, p + 2);
 }
+// Unsecured GN Basic + Common + SHB header starting at gn, ending before end.
+bool shb(const std::vector<std::uint8_t>& b, std::size_t gn, std::size_t end) {
+    if (end > b.size() || end < gn || end - gn < 40) return false;
+    // Basic NH=Common Header: secured packets require a security decapsulator.
+    return !(b[gn] != 0x11 || (b[gn + 2] >> 2) == 0 || b[gn + 3] != 1 ||
+        b[gn + 5] != 0x50 || b[gn + 10] != 1 ||
+        (b[gn + 4] >> 4) > 3 || be16(b, gn + 8) > end - gn - 40);
+}
 struct Layout {
     std::size_t gn;
     std::optional<int> rssi;
@@ -67,11 +75,7 @@ std::optional<Layout> layout(const std::vector<std::uint8_t>& b) {
     if (llc + sizeof(snap) > b.size() || !std::equal(std::begin(snap), std::end(snap), b.begin() + llc)) return {};
     const auto gn = llc + sizeof(snap);
     const auto end = b.size() - ((flags & 0x10U) ? 4 : 0);
-    if (end < gn || end - gn < 40) return {};
-    // Basic NH=Common Header: secured packets require a security decapsulator.
-    if (b[gn] != 0x11 || (b[gn + 2] >> 2) == 0 || b[gn + 3] != 1 ||
-        b[gn + 5] != 0x50 || b[gn + 10] != 1 ||
-        (b[gn + 4] >> 4) > 3 || be16(b, gn + 8) > end - gn - 40) return {};
+    if (!shb(b, gn, end)) return {};
     return Layout{gn, rssi, frequency};
 }
 double select(const std::vector<double>& values) {
@@ -116,6 +120,25 @@ void write_extension(std::vector<std::uint8_t>& frame, double local, double one_
     if (!l) throw std::invalid_argument("Invalid outgoing GN SHB frame");
     const auto bytes = encode(local, one_hop, eirp_dbm);
     std::copy(bytes.begin(), bytes.end(), frame.begin() + l->gn + 36);
+}
+void write_extension(tx::Frame& frame, double local, double one_hop, double eirp_dbm) {
+    auto& b = frame.bytes;
+    switch (frame.encapsulation) {
+    case tx::Encapsulation::radiotap_ieee80211: {
+        const auto l = layout(b);
+        if (!l || l->gn != frame.gn_offset) throw std::invalid_argument("Invalid outgoing radiotap GN SHB frame");
+        break;
+    }
+    case tx::Encapsulation::ethernet:
+        if (frame.gn_offset != tx::ethernet_header_bytes || b.size() < tx::ethernet_header_bytes ||
+            be16(b, 12) != tx::ethertype_geonetworking || !shb(b, frame.gn_offset, b.size()))
+            throw std::invalid_argument("Invalid outgoing Ethernet GN SHB frame");
+        break;
+    default:
+        throw std::invalid_argument("Unknown outgoing frame encapsulation");
+    }
+    const auto bytes = encode(local, one_hop, eirp_dbm);
+    std::copy(bytes.begin(), bytes.end(), b.begin() + frame.gn_offset + 36);
 }
 void State::expire(Clock::time_point now) {
     for (auto it = neighbors_.begin(); it != neighbors_.end();) {

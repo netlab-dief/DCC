@@ -7,6 +7,8 @@
 #include <string>
 #include <stdexcept>
 #include "dcc/dcc_manager.h"
+#include "radio/ocb_topology.h"
+#include <cmath>
 
 // Variabile atomica globale per controllare il ciclo del main
 std::atomic<bool> keep_running{true};
@@ -37,10 +39,16 @@ int run(int argc, char* argv[]) {
     // Controllo parametri minimi obbligatori (nome_programma + interfaccia_standard + interfaccia_radiotap)
     if (argc < 3) {
         ConsoleLine(std::cerr) << "Errore: Parametri mancanti!" << std::endl;
-        ConsoleLine(std::cerr) << "Uso: " << argv[0] << " <interfaccia_rete> <interfaccia_radiotap> [--limeric] [--fake-cbr] [--dcc-net] [--dcc-net-eirp-offset-db <dB>] [--cam-static | --cam-gps <device>] [--cam-station-id <id>] [--cam-priority <0-7>] [--cam-force-100ms] [--cbr-source survey|htt] [--htt-debugfs-path <dir>] [--cbr-verbose]" << std::endl;
+        ConsoleLine(std::cerr) << "Uso: " << argv[0] << " <interfaccia_rete> <interfaccia_radiotap|-> [--limeric] [--fake-cbr] [--dcc-net] [--dcc-net-eirp-offset-db <dB>] [--cam-static | --cam-gps <device>] [--cam-tx-ocb <interfaccia_ocb>] [--cam-ocb-airtime-rate dcc|6|9|12|18|24|36|48|54] [--cam-station-id <id>] [--cam-priority <0-7>] [--cam-force-100ms] [--cbr-source survey|htt] [--htt-debugfs-path <dir>] [--cbr-verbose]" << std::endl;
+        ConsoleLine(std::cerr) << "  <interfaccia_rete>: misura CBR; riceve potenza/bitrate salvo con --cam-tx-ocb (allora li riceve l'interfaccia OCB)." << std::endl;
+        ConsoleLine(std::cerr) << "  <interfaccia_radiotap>: monitor per i CAM iniettati (trasporto predefinito) e per la ricezione --dcc-net;" << std::endl;
+        ConsoleLine(std::cerr) << "                          '-' = nessun monitor, ammesso solo se non serve (es. --cam-tx-ocb senza --dcc-net)." << std::endl;
+        ConsoleLine(std::cerr) << "  --cam-tx-ocb <if>: invia i CAM come frame Ethernet (EtherType 0x8947) sull'interfaccia OCB <if> invece che via radiotap." << std::endl;
         ConsoleLine(std::cerr) << "Esempio Reattivo: sudo " << argv[0] << " wlan0 wlan1" << std::endl;
         ConsoleLine(std::cerr) << "Esempio LIMERIC:  sudo " << argv[0] << " wlan0 wlan1 --limeric" << std::endl;
         ConsoleLine(std::cerr) << "Esempio Test CBR: sudo " << argv[0] << " wlan0 wlan1 --fake-cbr" << std::endl;
+        ConsoleLine(std::cerr) << "Esempio CAM monitor: sudo " << argv[0] << " wlan0 wlan2 --cam-static" << std::endl;
+        ConsoleLine(std::cerr) << "Esempio CAM OCB:     sudo " << argv[0] << " wlan0 - --cam-static --cam-tx-ocb wlan0" << std::endl;
         return 1;
     }
 
@@ -64,6 +72,7 @@ int run(int argc, char* argv[]) {
     cam::Options cam_options;
     CbrSourceOptions cbr_source;
     bool have_cbr_source = false;
+    bool have_ocb_airtime_rate = false;
     auto numeric_option = [&](const std::string& option, int& index, std::uint64_t maximum) {
         if (++index >= argc) throw std::invalid_argument("Valore mancante per " + option);
         const std::string value = argv[index];
@@ -113,6 +122,26 @@ int run(int argc, char* argv[]) {
                     throw std::invalid_argument("Dispositivo mancante per --cam-gps");
                 cam_options.gps_device = argv[i];
             }
+        } else if (option == "--cam-tx-ocb") {
+            if (cam_options.transport == cam::Transport::ocb_ethernet)
+                throw std::invalid_argument("--cam-tx-ocb specificato più volte");
+            if (++i >= argc || std::string(argv[i]).empty() || std::string(argv[i]).rfind("--", 0) == 0)
+                throw std::invalid_argument("Interfaccia mancante per --cam-tx-ocb");
+            cam_options.transport = cam::Transport::ocb_ethernet;
+            cam_options.ocb_interface = argv[i];
+        } else if (option == "--cam-ocb-airtime-rate") {
+            if (have_ocb_airtime_rate) throw std::invalid_argument("--cam-ocb-airtime-rate specificato più volte");
+            if (++i >= argc) throw std::invalid_argument("Valore mancante per " + option);
+            const std::string value = argv[i];
+            if (value == "dcc") cam_options.ocb_airtime_uses_dcc_rate = true;
+            else {
+                const auto rate = value.find_first_not_of("0123456789") == std::string::npos && !value.empty() &&
+                    value.size() <= 2 ? std::stoi(value) : 0;
+                if (!cam::legacy_ofdm_rate(rate))
+                    throw std::invalid_argument("Valore non valido per --cam-ocb-airtime-rate (dcc|6|9|12|18|24|36|48|54)");
+                cam_options.ocb_airtime_rate_mbps = rate;
+            }
+            have_ocb_airtime_rate = true;
         } else if (option == "--cam-station-id") {
             cam_options.station_id = static_cast<std::uint32_t>(numeric_option(option, i, UINT32_MAX));
         } else if (option == "--cam-priority") {
@@ -132,14 +161,57 @@ int run(int argc, char* argv[]) {
     if (cam_options.force_100ms && !cam_options.enabled)
         throw std::invalid_argument("--cam-force-100ms richiede --cam-static o --cam-gps <device>");
 
+    const bool cam_ocb = cam_options.transport == cam::Transport::ocb_ethernet;
+    if (cam_ocb && !cam_options.enabled)
+        throw std::invalid_argument("--cam-tx-ocb seleziona solo il trasporto: richiede --cam-static o --cam-gps <device>");
+    if (have_ocb_airtime_rate && !cam_ocb)
+        throw std::invalid_argument("--cam-ocb-airtime-rate richiede --cam-tx-ocb");
+    // The monitor is needed for radiotap CAM injection and for DCC_NET reception.
+    const bool monitor_needed = use_dcc_net || (cam_options.enabled && !cam_ocb);
+    if (interface_radiotap == "-" && monitor_needed)
+        throw std::invalid_argument(use_dcc_net
+            ? "--dcc-net richiede un'interfaccia monitor radiotap per la ricezione: '-' non è ammesso"
+            : "I CAM via radiotap richiedono un'interfaccia monitor: '-' non è ammesso (oppure usa --cam-tx-ocb)");
+
     if (use_limeric && use_fake_cbr) {
         ConsoleLine(std::cerr) << "Errore: --fake-cbr è disponibile solo in modalità reattiva, "
                   << "non insieme a --limeric." << std::endl;
         return 1;
     }
 
-    ConsoleLine() << "[MAIN] Interfaccia Rete: " << interface_name << std::endl;
-    ConsoleLine() << "[MAIN] Interfaccia Radiotap: " << interface_radiotap << std::endl;
+    if (cam_ocb) {
+        // Read-only checks: no interface type, channel or state is changed here.
+        const auto ocb = radio::query_wireless_interface(cam_options.ocb_interface);
+        const auto cbr = radio::query_wireless_interface(interface_name);
+        std::optional<radio::WirelessInterface> monitor;
+        std::vector<const radio::WirelessInterface*> others{&cbr};
+        std::vector<std::string> roles{"CBR measurement"};
+        if (use_dcc_net) {
+            monitor = radio::query_wireless_interface(interface_radiotap);
+            if (monitor->iftype != radio::nl80211_iftype_monitor)
+                throw std::invalid_argument("--dcc-net: " + interface_radiotap + " non è un monitor (" +
+                    radio::iftype_name(monitor->iftype) + ")");
+            others.push_back(&*monitor);
+            roles.push_back("DCC_NET monitor");
+        }
+        const auto topology = radio::validate_ocb_topology(ocb, others, roles);
+        cam_options.ocb_channel_width_mhz = topology.width_mhz;
+        ConsoleLine() << "[MAIN] OCB " << cam_options.ocb_interface << ": " << topology.frequency_mhz << " MHz, "
+                      << topology.width_mhz << " MHz, stesso PHY di " << interface_name
+                      << (use_dcc_net ? " e " + interface_radiotap : std::string()) << std::endl;
+        for (const auto& note : topology.notes) ConsoleLine() << "[MAIN] ATTENZIONE: " << note << std::endl;
+    }
+
+    ConsoleLine() << "[MAIN] Interfaccia Rete (misura CBR): " << interface_name << std::endl;
+    ConsoleLine() << "[MAIN] Interfaccia Radiotap: " << (interface_radiotap == "-" ? "nessuna" : interface_radiotap)
+              << (cam_ocb && !use_dcc_net && interface_radiotap != "-" ? " (non usata con --cam-tx-ocb senza --dcc-net)" : "")
+              << std::endl;
+    ConsoleLine() << "[MAIN] Controllo radio (potenza/bitrate): " << (cam_ocb ? cam_options.ocb_interface : interface_name)
+              << (cam_ocb ? " (OCB: bitrate come multicast rate NL80211_CMD_SET_MCAST_RATE, rate effettivo per pacchetto non garantito)" : "")
+              << std::endl;
+    if (cam_options.enabled)
+        ConsoleLine() << "[MAIN] Trasmissione CAM: " << cam::to_string(cam_options.transport) << " su "
+                      << (cam_ocb ? cam_options.ocb_interface : interface_radiotap) << std::endl;
     ConsoleLine() << "[MAIN] Modalità Algoritmo: " << (use_limeric ? "LIMERIC (Adattativo)" : "Stati ETSI (Reattivo)") << std::endl;
     ConsoleLine() << "[MAIN] Sorgente CBR: " << (use_fake_cbr ? "file fake_cbr_value (TEST), poi " : "")
               << "backend " << to_string(cbr_source.backend)
@@ -151,7 +223,7 @@ int run(int argc, char* argv[]) {
 
     // Istanziamo il manager
     DccManager dcc_manager(interface_name, interface_radiotap, initial_interval_ms, use_fake_cbr, use_dcc_net,
-        eirp_offset_db, cbr_source);
+        eirp_offset_db, cbr_source, cam_ocb ? cam_options.ocb_interface : std::string());
 
     // Avviamo il thread corretto in base alla scelta dell'utente
     ConsoleLine() << "[MAIN] Avvio del thread DCC Worker..." << std::endl;

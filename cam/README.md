@@ -26,6 +26,20 @@ Select one source. Station ID defaults to `4316`, QoS priority to `3`, and norma
 vehicle generation is enabled unless `--cam-force-100ms` is supplied. See the
 [option reference](../USAGE.md#command-line-reference) for validation and defaults.
 
+### OCB transport
+
+`--cam-tx-ocb <if>` replaces radiotap injection with Ethernet frames
+(broadcast DA, MAC of `<if>`, EtherType 0x8947, then the same GN/BTP-B/CAM bytes)
+on an OCB netdev. No monitor is needed unless `--dcc-net` is used:
+
+```bash
+sudo ./dcc wlan0 - --cam-static --cam-tx-ocb wlan0
+```
+
+No radiotap RATE exists on that path. Broadcast data uses the driver multicast
+rate and the airtime estimate uses an explicit model rate (6 Mb/s by default).
+Priority goes through `SO_PRIORITY`. See [CAM over OCB](../docs/cam-ocb-transport.md).
+
 ## Source data and timestamps
 
 The sender builds unsigned experimental CAM packets. Complete EN 302 637-2
@@ -209,6 +223,11 @@ windows or TXOP. EDCA priority is separate from DCC worker scheduling and from
 airtime admission.
 
 ## Estimated airtime
+
+This section describes the default monitor path. For `--cam-tx-ocb`, the PSDU is
+rebuilt from the Ethernet frame (assumed 26-byte QoS header + LLC/SNAP + GN + FCS)
+and the rate is a configured model value, see
+[CAM over OCB](../docs/cam-ocb-transport.md#estimated-airtime).
 
 For each selected packet, the sender snapshots the manager's current nominal
 legacy bitrate and writes it into [radiotap RATE](https://radiotap.org/fields/Rate.html).

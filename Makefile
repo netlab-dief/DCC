@@ -18,13 +18,13 @@ CXX_SOURCES := src/app/main.cpp src/radio/CBRReader.cpp src/common/utils.cpp \
     src/radio/TxPowerManager.cpp src/dcc/dcc_manager.cpp src/radio/rate_manager.cpp \
     src/dcc/dcc_state_machine.cpp src/dcc/airtime_gate.cpp src/radio/cbr_sampler.cpp \
     src/net/dcc_net.cpp src/net/gn_receiver.cpp src/net/dcc_network.cpp \
-    src/dcc/dcc_access.cpp src/dcc/dcc_cross.cpp src/radio/dcc_radio.cpp src/radio/htt_cca.cpp \
+    src/dcc/dcc_access.cpp src/dcc/dcc_cross.cpp src/radio/dcc_radio.cpp src/radio/htt_cca.cpp src/radio/wireless_interface.cpp \
     cam/cam_message.cpp cam/cam_sender.cpp
 C_OBJS := $(patsubst %.c,build/%.o,$(C_SOURCES))
 CXX_OBJS := $(patsubst %.cpp,build/%.o,$(CXX_SOURCES))
 PROJECT_HEADERS := $(wildcard src/*/*.h cam/*.h)
 TARGET = dcc
-TEST_NAMES := test_dcc_state_machine test_dcc_control test_cbr_sampler test_cam test_path_history test_console_log test_dcc_net test_dcc_architecture test_dcc_manager test_htt_cca
+TEST_NAMES := test_dcc_state_machine test_dcc_control test_cbr_sampler test_cam test_path_history test_console_log test_dcc_net test_dcc_architecture test_dcc_manager test_htt_cca test_ocb_topology
 ifeq ($(shell uname -s),Linux)
 TEST_NAMES += test_radio_netlink
 endif

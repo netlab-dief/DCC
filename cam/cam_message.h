@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/tx_frame.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -33,6 +34,29 @@ std::uint64_t timestamp_ms(); // Elapsed TAI milliseconds since the ITS epoch.
 std::vector<std::uint8_t> encode(const Position& position, std::uint32_t station_id,
                                std::uint64_t timestamp, const LowFrequencyData* low_frequency = nullptr);
 const char* edca_queue(std::uint8_t priority); // 802.1D user priority, 0–7.
+
+// GN Basic + Common + SHB headers, BTP-B and the UPER CAM. Shared by every
+// transport; `mac` is the GN address MID, i.e. the transmitting interface MAC.
+// Offsets below are relative to the first GN byte.
+inline constexpr std::size_t gn_lifetime_offset = 2;
+inline constexpr std::size_t gn_shb_extension_offset = 36; // DCC-MCO media-dependent field.
+inline constexpr std::size_t gn_btp_header_bytes = 44;     // GN 40 + BTP-B 4.
+std::vector<std::uint8_t> make_gn_packet(const Position& position, std::uint32_t station_id,
+    const std::array<std::uint8_t, 6>& mac, std::uint64_t timestamp,
+    const LowFrequencyData* low_frequency = nullptr);
+
+// Monitor transport: minimal radiotap + 802.11 QoS data (TID = priority) +
+// LLC/SNAP + GN packet. Byte-identical to the historical make_frame().
+tx::Frame make_monitor_frame(const Position& position, std::uint32_t station_id,
+    const std::array<std::uint8_t, 6>& mac, std::uint16_t sequence, std::uint64_t timestamp,
+    std::uint8_t priority = default_priority, const LowFrequencyData* low_frequency = nullptr);
+// OCB transport: Ethernet II broadcast, source `mac`, EtherType 0x8947, GN packet.
+// Priority is not encoded here: the sender passes it to the kernel via SO_PRIORITY.
+tx::Frame make_ethernet_frame(const Position& position, std::uint32_t station_id,
+    const std::array<std::uint8_t, 6>& mac, std::uint64_t timestamp,
+    const LowFrequencyData* low_frequency = nullptr);
+
+// Historical monitor-frame API, kept for compatibility.
 std::vector<std::uint8_t> make_frame(const Position& position,
     std::uint32_t station_id, const std::array<std::uint8_t, 6>& mac,
     std::uint16_t sequence, std::uint64_t timestamp, std::uint8_t priority = default_priority,
