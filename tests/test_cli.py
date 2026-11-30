@@ -28,6 +28,17 @@ class CliTests(unittest.TestCase):
         self.assertIn('solo in modalità reattiva', self.run_invalid('--dcc-net', '--limeric', '--fake-cbr'))
         self.assertIn('richiede --cam-static', self.run_invalid('--dcc-net', '--cam-force-100ms'))
 
+    def test_cbr_source_validation(self):
+        self.assertIn('Valore mancante per --cbr-source', self.run_invalid('--cbr-source'))
+        for value in ('foo', 'HTT', ''):
+            with self.subTest(value=value):
+                self.assertIn('Valore non valido per --cbr-source', self.run_invalid('--cbr-source', value))
+        self.assertIn('specificato più volte', self.run_invalid('--cbr-source', 'htt', '--cbr-source', 'survey'))
+        self.assertIn('richiede --cbr-source htt', self.run_invalid('--htt-debugfs-path', '/tmp'))
+        self.assertIn('richiede --cbr-source htt',
+                      self.run_invalid('--cbr-source', 'survey', '--htt-debugfs-path', '/tmp'))
+        self.assertIn('Percorso mancante', self.run_invalid('--cbr-source', 'htt', '--htt-debugfs-path'))
+
 
 if __name__ == '__main__':
     unittest.main()

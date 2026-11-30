@@ -31,7 +31,8 @@ flowchart LR
 | --- | --- | --- |
 | `DccManager` | `src/dcc/dcc_manager.*` | Compose entities, start/stop workers, route ports, monitor failures and write telemetry |
 | `DccAccess` | `src/dcc/dcc_access.*` | Own the sampler and one channel-wide gate; apply radio policy; serialize configuration, decoration and enqueue |
-| `DccRadio` / Linux backend | `src/radio/dcc_radio.*` | Isolate survey, TX-power and bitrate operations; preserve synthetic CBR input |
+| `DccRadio` / Linux backend | `src/radio/dcc_radio.*` | Isolate CBR acquisition, TX-power and bitrate operations; preserve synthetic CBR input |
+| `CBRReader` | `src/radio/CBRReader.*`, `src/radio/htt_cca.*` | Local CBR from the nl80211 survey (default) or the ath11k HTT CCA backend; the HTT debugfs I/O runs on its own worker so the sampler never blocks ([HTT backend](cbr-htt.md)) |
 | `DccCross` | `src/dcc/dcc_cross.*` | Select local/global control input; evaluate reactive/adaptive policies; publish Access controls and channel resources |
 | `DccNetwork` | `src/net/dcc_network.*` | Own `dccnet::State` and `GnReceiver`; expose explicit local-input/resource ports and SHB decoration |
 | `DccFacilities` | `src/dcc/dcc_facilities.h` | Convert channel resource advice into the existing CAM generation lower bound |
@@ -143,9 +144,11 @@ Sources remain grouped under `src/`; CAM codec/schemas stay in `cam/`. Make puts
 objects, dependencies and tests under `build/` and the application at `./dcc`.
 Forwarding headers preserve CAM's historical relative include paths.
 
-`make test` includes eight portable C++ suites, including architecture integration
-and the real manager with a simulated radio, plus Python tests. Linux also runs
-synthetic Netlink survey parsing and bitrate failure tests. These checks exercise global
+`make test` includes ten portable C++ suites, including architecture integration,
+the real manager with a simulated radio and the HTT CCA parser/continuity/path
+resolution suite, plus Python tests. Linux also runs synthetic Netlink survey
+parsing, the HTT `CBRReader` worker end to end on emulated debugfs files, and
+bitrate failure tests. These checks exercise global
 input selection, missing/replayed samples, UTC recovery, resource units, multiple
 producers sharing one debt, power readback failure, expiry during configuration,
 NET resource ports and restart/error propagation without CAM.

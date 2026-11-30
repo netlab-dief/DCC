@@ -8,10 +8,11 @@
 #include <stdexcept>
 
 DccManager::DccManager(std::string interface, std::string interface_radiotap,
-    int initial_interval_ms, bool use_fake_cbr, bool use_dcc_net, double eirp_offset_db)
+    int initial_interval_ms, bool use_fake_cbr, bool use_dcc_net, double eirp_offset_db,
+    CbrSourceOptions cbr_source)
     : interface_(std::move(interface)), interface_radiotap_(std::move(interface_radiotap)),
       use_dcc_net_(use_dcc_net), eirp_offset_db_(eirp_offset_db),
-      access_(make_linux_dcc_radio(interface_, interface_radiotap_, use_fake_cbr), use_dcc_net),
+      access_(make_linux_dcc_radio(interface_, interface_radiotap_, use_fake_cbr, std::move(cbr_source)), use_dcc_net),
       network_([this] { return cross_.network_input(access_.local_sample()); },
                [this] { return cross_.resources(access_.feedback(), dcc::Clock::now()); }),
       current_interval_ms_(initial_interval_ms) {

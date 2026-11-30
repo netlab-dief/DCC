@@ -151,6 +151,9 @@ Reactive control with CAM and DCC_NET disabled is the default.
 | `--cam-station-id <id>` | `4316` | Unsigned 32-bit CAM station ID, 0–4294967295 |
 | `--cam-priority <0-7>` | `3` | QoS TID / user priority for injected CAM frames |
 | `--cam-force-100ms` | Off | Force nominal 100 ms generation; requires a CAM source |
+| `--cbr-source survey\|htt` | `survey` | Local CBR backend: nl80211 survey deltas, or ath11k HTT CCA 100 ms windows ([HTT backend](cbr-htt.md)); given at most once; no fallback between backends |
+| `--htt-debugfs-path <dir>` | Auto | ath11k pdev debugfs directory (e.g. `/sys/kernel/debug/ath11k/pci-0000:01:00.0/mac0`); requires `--cbr-source htt` |
+| `--cbr-verbose` | Off | Print backend, path, frequency, windows, latency, busy/RX/TX times, CBR and acquisition errors |
 
 Choose at most one CAM source. Repeated source selections are rejected, including
 repeating the same source option. Station ID and priority only affect an enabled
@@ -294,7 +297,10 @@ CBR without changing the adaptive parameters. The implementation is based on
 ## CBR acquisition and validity
 
 A dedicated `CbrSampler` thread reads the active-channel survey through
-`NL80211_CMD_GET_SURVEY` and calculates `delta_busy / delta_active`. The first
+`NL80211_CMD_GET_SURVEY` and calculates `delta_busy / delta_active`. With
+`--cbr-source htt` it instead receives the newest native 100 ms firmware window
+(`rx_clear / cnt`, no delta) from an ath11k HTT worker thread; the read itself
+performs no I/O. See [HTT CBR backend](cbr-htt.md) for its validity rules. The first
 reading establishes a baseline. Only this thread accesses the radio reader or
 synthetic input file. Each observation has a fractional value, monotonic
 acquisition timestamp, UTC 100 ms slot, sequence number and validity flag.

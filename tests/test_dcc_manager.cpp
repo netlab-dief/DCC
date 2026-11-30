@@ -34,7 +34,7 @@ struct WorkingDirectory {
 };
 }
 // Link the real manager/composition with simulated hardware, on macOS or Linux.
-std::unique_ptr<DccRadio> make_linux_dcc_radio(std::string, std::string, bool) {
+std::unique_ptr<DccRadio> make_linux_dcc_radio(std::string, std::string, bool, CbrSourceOptions) {
     return std::make_unique<FakeRadio>();
 }
 int main() {

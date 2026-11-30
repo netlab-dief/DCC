@@ -15,6 +15,7 @@ load exchange (DCC_NET), CSV telemetry and a terminal dashboard.
 | [DCC_NET](docs/dcc-net.md) | Neighbour reception, global CBR, DCC-MCO encoding, radio requirements and validation |
 | [Standards profile](docs/standards.md) | Fixed ETSI versions, requirement mapping and explicit project policies |
 | [Architecture](docs/architecture.md) | Modules, ownership, threads, timing, admission and failure handling |
+| [HTT CBR backend](docs/cbr-htt.md) | Optional ath11k HTT CCA (type 19) CBR source: configuration, counter semantics, limits and differences from the survey backend |
 | [Field validation](docs/field-validation.md) | Real GPS, two-node DCC_NET, packet capture and acceptance checks |
 | [Radio validation](docs/radio-validation.md) | Completed hardware checks, CAM capture results and remaining limits |
 
@@ -70,7 +71,7 @@ sudo ./dcc <network_interface> <radiotap_interface> [options]
 
 | Argument | Role |
 | --- | --- |
-| `network_interface`, e.g. `wlan0` | CBR survey, TX power and legacy bitrate configuration |
+| `network_interface`, e.g. `wlan0` | CBR measurement (survey or HTT backend), TX power and legacy bitrate configuration |
 | `radiotap_interface`, e.g. `wlan2` | CAM injection and optional DCC_NET reception |
 
 Power and bitrate target the first interface. OCB uses the multicast-rate command;
@@ -106,6 +107,9 @@ sudo ./dcc wlan0 wlan2 --cam-static --cam-force-100ms
 
 # Neighbour load exchange with integrated CAM transmission
 sudo ./dcc wlan0 wlan2 --dcc-net --cam-static
+
+# CBR from ath11k HTT CCA 100 ms windows instead of the nl80211 survey (default)
+sudo ./dcc wlan0 wlan2 --cbr-source htt --cbr-verbose
 ```
 
 Both interface arguments are always required. CAM generation is disabled until

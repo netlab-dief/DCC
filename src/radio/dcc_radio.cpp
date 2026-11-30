@@ -8,11 +8,12 @@
 namespace {
 class LinuxDccRadio final : public DccRadio {
 public:
-    LinuxDccRadio(std::string survey, std::string monitor, bool fake)
-        : survey_(std::move(survey)), monitor_(std::move(monitor)), fake_(fake) {}
+    LinuxDccRadio(std::string survey, std::string monitor, bool fake, CbrSourceOptions cbr_source)
+        : survey_(std::move(survey)), monitor_(std::move(monitor)), fake_(fake),
+          cbr_source_(std::move(cbr_source)) {}
     void start() override {
         from_file_ = false;
-        reader_.setupCBRReader(false, survey_);
+        setup_reader();
         // Configure the controlled radio, not the radiotap injection interface.
         // A monitor interface may reject SET_TX_BITRATE_MASK entirely.
         rate_.setup_rate_manager(survey_);
@@ -25,7 +26,7 @@ public:
             file_read = static_cast<bool>(input >> value);
         }
         if (!file_read) {
-            if (from_file_) reader_.setupCBRReader(false, survey_);
+            if (from_file_) setup_reader();
             reader_.wrapper_start_reading_cbr();
             value = reader_.get_current_cbr();
         }
@@ -41,14 +42,23 @@ public:
     }
     std::optional<double> configured_power_dbm() override { return power_.get_tx_power(survey_); }
 private:
+    // The selected backend is the only radio CBR source: no fallback between backends.
+    void setup_reader() {
+        if (cbr_source_.backend == CbrSourceOptions::Backend::htt)
+            reader_.setupHttCBRReader(cbr_source_.verbose, survey_, cbr_source_.htt_debugfs_path);
+        else
+            reader_.setupCBRReader(cbr_source_.verbose, survey_);
+    }
     std::string survey_, monitor_;
     bool fake_, from_file_ = false;
+    CbrSourceOptions cbr_source_;
     CBRReader reader_;
     TxPowerManager power_;
     RateManager rate_;
 };
 }
 
-std::unique_ptr<DccRadio> make_linux_dcc_radio(std::string survey, std::string monitor, bool fake_cbr) {
-    return std::make_unique<LinuxDccRadio>(std::move(survey), std::move(monitor), fake_cbr);
+std::unique_ptr<DccRadio> make_linux_dcc_radio(std::string survey, std::string monitor, bool fake_cbr,
+    CbrSourceOptions cbr_source) {
+    return std::make_unique<LinuxDccRadio>(std::move(survey), std::move(monitor), fake_cbr, std::move(cbr_source));
 }

@@ -5,6 +5,7 @@
 #include "dcc/dcc_facilities.h"
 #include "net/dcc_network.h"
 #include "cam/cam_sender.h"
+#include "radio/cbr_source.h"
 #include <atomic>
 #include <exception>
 #include <fstream>
@@ -16,7 +17,7 @@ class DccManager {
 public:
     DccManager(std::string interface, std::string interface_radiotap,
         int initial_interval_ms = 100, bool use_fake_cbr = false,
-        bool use_dcc_net = false, double eirp_offset_db = 0);
+        bool use_dcc_net = false, double eirp_offset_db = 0, CbrSourceOptions cbr_source = {});
     ~DccManager();
     void start();
     void start_limeric();
