@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include "dcc/dcc_manager.h"
 #include "radio/ocb_topology.h"
+#include "radio/cam_edca.h"
+#include <memory>
 #include <cmath>
 
 // Variabile atomica globale per controllare il ciclo del main
@@ -39,11 +41,12 @@ int run(int argc, char* argv[]) {
     // Controllo parametri minimi obbligatori (nome_programma + interfaccia_standard + interfaccia_radiotap)
     if (argc < 3) {
         ConsoleLine(std::cerr) << "Errore: Parametri mancanti!" << std::endl;
-        ConsoleLine(std::cerr) << "Uso: " << argv[0] << " <interfaccia_rete> <interfaccia_radiotap|-> [--limeric] [--fake-cbr] [--dcc-net] [--dcc-net-eirp-offset-db <dB>] [--cam-static | --cam-gps <device>] [--cam-tx-ocb <interfaccia_ocb>] [--cam-ocb-airtime-rate dcc|6|9|12|18|24|36|48|54] [--cam-station-id <id>] [--cam-priority <0-7>] [--cam-force-100ms] [--cbr-source survey|htt] [--htt-debugfs-path <dir>] [--cbr-verbose]" << std::endl;
+        ConsoleLine(std::cerr) << "Uso: " << argv[0] << " <interfaccia_rete> <interfaccia_radiotap|-> [--limeric] [--fake-cbr] [--dcc-net] [--dcc-net-eirp-offset-db <dB>] [--cam-static | --cam-gps <device>] [--cam-tx-ocb <interfaccia_ocb>] [--cam-ocb-airtime-rate dcc|6|9|12|18|24|36|48|54] [--cam-station-id <id>] [--cam-priority <0-7>] [--cam-edca vo|vi|be|bk|0-7] [--cam-edca-vdev <id>] [--cam-force-100ms] [--cbr-source survey|htt] [--htt-debugfs-path <dir>] [--cbr-verbose]" << std::endl;
         ConsoleLine(std::cerr) << "  <interfaccia_rete>: misura CBR; riceve potenza/bitrate salvo con --cam-tx-ocb (allora li riceve l'interfaccia OCB)." << std::endl;
         ConsoleLine(std::cerr) << "  <interfaccia_radiotap>: monitor per i CAM iniettati (trasporto predefinito) e per la ricezione --dcc-net;" << std::endl;
         ConsoleLine(std::cerr) << "                          '-' = nessun monitor, ammesso solo se non serve (es. --cam-tx-ocb senza --dcc-net)." << std::endl;
         ConsoleLine(std::cerr) << "  --cam-tx-ocb <if>: invia i CAM come frame Ethernet (EtherType 0x8947) sull'interfaccia OCB <if> invece che via radiotap." << std::endl;
+        ConsoleLine(std::cerr) << "  --cam-edca <ac>: con --cam-tx-ocb su ath11k, imposta la coda BE (usata dai CAM) con AIFSN/CWmin/CWmax dell'AC scelta." << std::endl;
         ConsoleLine(std::cerr) << "Esempio Reattivo: sudo " << argv[0] << " wlan0 wlan1" << std::endl;
         ConsoleLine(std::cerr) << "Esempio LIMERIC:  sudo " << argv[0] << " wlan0 wlan1 --limeric" << std::endl;
         ConsoleLine(std::cerr) << "Esempio Test CBR: sudo " << argv[0] << " wlan0 wlan1 --fake-cbr" << std::endl;
@@ -73,6 +76,8 @@ int run(int argc, char* argv[]) {
     CbrSourceOptions cbr_source;
     bool have_cbr_source = false;
     bool have_ocb_airtime_rate = false;
+    std::optional<edca::Ac> cam_edca_class;
+    std::optional<std::uint32_t> cam_edca_vdev;
     auto numeric_option = [&](const std::string& option, int& index, std::uint64_t maximum) {
         if (++index >= argc) throw std::invalid_argument("Valore mancante per " + option);
         const std::string value = argv[index];
@@ -146,6 +151,14 @@ int run(int argc, char* argv[]) {
             cam_options.station_id = static_cast<std::uint32_t>(numeric_option(option, i, UINT32_MAX));
         } else if (option == "--cam-priority") {
             cam_options.priority = static_cast<std::uint8_t>(numeric_option(option, i, 7));
+        } else if (option == "--cam-edca") {
+            if (cam_edca_class) throw std::invalid_argument("--cam-edca specificato più volte");
+            if (++i >= argc) throw std::invalid_argument("Valore mancante per " + option);
+            cam_edca_class = edca::parse_ac_or_priority(argv[i]);
+            if (!cam_edca_class) throw std::invalid_argument("Valore non valido per --cam-edca (vo|vi|be|bk oppure 0-7)");
+        } else if (option == "--cam-edca-vdev") {
+            if (cam_edca_vdev) throw std::invalid_argument("--cam-edca-vdev specificato più volte");
+            cam_edca_vdev = static_cast<std::uint32_t>(numeric_option(option, i, 255));
         } else {
             ConsoleLine(std::cerr) << "Errore: opzione sconosciuta '" << option << "'." << std::endl;
             return 1;
@@ -166,6 +179,10 @@ int run(int argc, char* argv[]) {
         throw std::invalid_argument("--cam-tx-ocb seleziona solo il trasporto: richiede --cam-static o --cam-gps <device>");
     if (have_ocb_airtime_rate && !cam_ocb)
         throw std::invalid_argument("--cam-ocb-airtime-rate richiede --cam-tx-ocb");
+    if (cam_edca_class && !cam_ocb)
+        throw std::invalid_argument("--cam-edca richiede --cam-tx-ocb (i parametri si applicano alla vdev OCB ath11k)");
+    if (cam_edca_vdev && !cam_edca_class)
+        throw std::invalid_argument("--cam-edca-vdev richiede --cam-edca");
     // The monitor is needed for radiotap CAM injection and for DCC_NET reception.
     const bool monitor_needed = use_dcc_net || (cam_options.enabled && !cam_ocb);
     if (interface_radiotap == "-" && monitor_needed)
@@ -200,6 +217,13 @@ int run(int argc, char* argv[]) {
                       << topology.width_mhz << " MHz, stesso PHY di " << interface_name
                       << (use_dcc_net ? " e " + interface_radiotap : std::string()) << std::endl;
         for (const auto& note : topology.notes) ConsoleLine() << "[MAIN] ATTENZIONE: " << note << std::endl;
+    }
+
+    // Without --cam-edca the EDCA parameters are never touched (driver/mac80211 defaults).
+    std::unique_ptr<CamEdca> cam_edca;
+    if (cam_edca_class) {
+        cam_edca = std::make_unique<CamEdca>(cam_options.ocb_interface, cam_edca_vdev.value_or(0), *cam_edca_class);
+        cam_edca->start();
     }
 
     ConsoleLine() << "[MAIN] Interfaccia Rete (misura CBR): " << interface_name << std::endl;
@@ -240,6 +264,7 @@ int run(int argc, char* argv[]) {
     // Il ciclo principale continua finché keep_running è true
     while (keep_running.load()) {
         dcc_manager.check_cam();
+        if (cam_edca) cam_edca->tick();
         // Legge i dati dal thread DCC ogni secondo
         float current_cbr = dcc_manager.get_current_cbr();
         DccState current_state = dcc_manager.get_current_state();
@@ -257,6 +282,7 @@ int run(int argc, char* argv[]) {
     // --- FASE DI USCITA PULITA ---
     ConsoleLine() << "[MAIN] Arresto del thread worker DCC..." << std::endl;
     dcc_manager.stop(); 
+    if (cam_edca) cam_edca->restore();
 
     ConsoleLine() << "[MAIN] Thread fermato. Programma terminato con successo." << std::endl;
     return 0;

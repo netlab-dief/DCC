@@ -48,6 +48,15 @@ inline std::optional<Ac> parse_ac(const std::string& s) {
     return std::nullopt;
 }
 
+// --cam-edca value: an AC name (vo|vi|be|bk) or an 802.1D user priority 0-7
+// mapped as in IEEE 802.11 (1,2 -> BK; 0,3 -> BE; 4,5 -> VI; 6,7 -> VO).
+inline std::optional<Ac> parse_ac_or_priority(const std::string& s) {
+    if (auto ac = parse_ac(s)) return ac;
+    if (s.size() != 1 || s[0] < '0' || s[0] > '7') return std::nullopt;
+    constexpr std::array<Ac, 8> map{Ac::be, Ac::bk, Ac::bk, Ac::be, Ac::vi, Ac::vi, Ac::vo, Ac::vo};
+    return map[static_cast<std::size_t>(s[0] - '0')];
+}
+
 // mac80211 ieee80211_set_wmm_default() for OCB on OFDM bands
 // (aCWmin 15, aCWmax 1023, TXOP 0): the 802.11p / EN 302 663 EDCA set.
 inline Table ocb_defaults() {

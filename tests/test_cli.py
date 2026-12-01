@@ -54,6 +54,20 @@ class CliTests(unittest.TestCase):
         # Absent interface: read-only validation fails before any DCC worker starts.
         self.assertIn('not found', self.run_invalid('--cam-static', '--cam-tx-ocb', 'dcc-test-absent'))
 
+    def test_cam_edca_validation(self):
+        self.assertIn('--cam-edca richiede --cam-tx-ocb', self.run_invalid('--cam-static', '--cam-edca', 'vo'))
+        for value in ('8', 'VO', 'x', ''):
+            with self.subTest(value=value):
+                self.assertIn('Valore non valido per --cam-edca',
+                              self.run_invalid('--cam-static', '--cam-tx-ocb', 'x', '--cam-edca', value))
+        self.assertIn('Valore mancante per --cam-edca', self.run_invalid('--cam-static', '--cam-tx-ocb', 'x', '--cam-edca'))
+        self.assertIn('specificato più volte',
+                      self.run_invalid('--cam-static', '--cam-tx-ocb', 'x', '--cam-edca', 'vo', '--cam-edca', 'vi'))
+        self.assertIn('--cam-edca-vdev richiede --cam-edca',
+                      self.run_invalid('--cam-static', '--cam-tx-ocb', 'x', '--cam-edca-vdev', '0'))
+        self.assertIn('Valore fuori intervallo per --cam-edca-vdev',
+                      self.run_invalid('--cam-static', '--cam-tx-ocb', 'x', '--cam-edca', 'vo', '--cam-edca-vdev', '256'))
+
     def test_missing_monitor_placeholder(self):
         binary = Path(__file__).resolve().parents[1] / 'dcc'
         def run(*args):

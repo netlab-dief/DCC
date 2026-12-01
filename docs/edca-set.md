@@ -4,7 +4,8 @@
 
 `edca-set` changes AIFSN, CWmin, CWmax and TXOP of the four access categories
 of an ath11k OCB vdev **while it runs**, without rebuilding the kernel or the
-driver. It is a standalone tool; DCC does not call it.
+driver. It is a standalone tool. Inside DCC the same mechanism is available
+as `--cam-edca` ([CAM EDCA on ath11k](cam-ocb-transport.md#cam-edca-on-ath11k---cam-edca)).
 
 ## How it works
 

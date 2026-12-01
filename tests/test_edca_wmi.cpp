@@ -1,4 +1,5 @@
-#include "../tools/edca/edca_wmi.h"
+#include "radio/edca_wmi.h"
+#include "radio/cam_edca.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -61,6 +62,27 @@ int main() {
 
     // AC names.
     check(parse_ac("vi") == Ac::vi && !parse_ac("VI") && !parse_ac("x"), "AC parsing");
+
+    // --cam-edca values: AC names and 802.1D priorities (IEEE 802.11 UP -> AC).
+    check(parse_ac_or_priority("vo") == Ac::vo && parse_ac_or_priority("bk") == Ac::bk, "--cam-edca names");
+    const std::array<Ac, 8> up{Ac::be, Ac::bk, Ac::bk, Ac::be, Ac::vi, Ac::vi, Ac::vo, Ac::vo};
+    for (char c = '0'; c <= '7'; ++c)
+        check(parse_ac_or_priority(std::string(1, c)) == up[std::size_t(c - '0')], "--cam-edca priority mapping");
+    check(!parse_ac_or_priority("8") && !parse_ac_or_priority("") && !parse_ac_or_priority("33") &&
+          !parse_ac_or_priority("VO"), "--cam-edca rejects invalid values");
+
+    // CamEdca: only BE changes, it takes the standard row of the chosen class;
+    // the other queues keep the driver defaults (including ocb_vo_* overrides).
+    auto defaults = ocb_defaults();
+    defaults[std::size_t(Ac::vo)] = {4, 7, 15, 0};
+    const auto vo_table = CamEdca::table_for(Ac::vo, defaults);
+    check(vo_table[std::size_t(Ac::be)] == (Params{2, 3, 7, 0}), "--cam-edca vo sets BE to 2/3/7");
+    check(vo_table[std::size_t(Ac::vo)] == defaults[std::size_t(Ac::vo)] &&
+          vo_table[std::size_t(Ac::vi)] == defaults[std::size_t(Ac::vi)] &&
+          vo_table[std::size_t(Ac::bk)] == defaults[std::size_t(Ac::bk)], "--cam-edca leaves other queues");
+    check(CamEdca::table_for(Ac::bk, ocb_defaults())[std::size_t(Ac::be)] == (Params{9, 15, 1023, 0}), "--cam-edca bk");
+    check(CamEdca::table_for(Ac::vi, ocb_defaults())[std::size_t(Ac::be)] == (Params{3, 7, 15, 0}), "--cam-edca vi");
+    check(CamEdca::table_for(Ac::be, ocb_defaults()) == ocb_defaults(), "--cam-edca be equals defaults");
 
     // State round trip and rejection of incomplete files.
     const auto text = serialize_state(3, t);

@@ -87,10 +87,48 @@ and fall back to UP0. mac80211 treats OCB as QoS-capable in
   own mapping;
 * on ath11k (measured, see [edca-set](edca-set.md)) group-addressed CAMs use
   the BE EDCA parameters whatever the priority: OCB Ethernet frames get the
-  non-QoS TID 16, and even injected QoS frames with TID 6 use BE. BE can be
-  tuned at runtime with `edca-set`;
-* AIFS/CW/TXOP are not configured by DCC;
+  non-QoS TID 16, and even injected QoS frames with TID 6 use BE. Use
+  `--cam-edca` (below) to give CAMs the channel access of another category;
+* without `--cam-edca`, AIFS/CW/TXOP are not configured by DCC;
 * values above 6 require `CAP_NET_ADMIN` (DCC runs as root).
+
+## CAM EDCA on ath11k (`--cam-edca`)
+
+Since `--cam-priority` cannot change the channel access of broadcast CAMs on
+ath11k, `--cam-edca <ac>` changes the parameters of the queue they actually
+use. DCC writes the standard AIFSN/CWmin/CWmax of the chosen category into the
+**BE** queue of the OCB vdev:
+
+| `--cam-edca` | BE queue becomes (AIFSN / CWmin / CWmax) |
+| --- | --- |
+| `vo` (or 6, 7) | 2 / 3 / 7 |
+| `vi` (or 4, 5) | 3 / 7 / 15 |
+| `be` (or 0, 3) | 6 / 15 / 1023 (the default) |
+| `bk` (or 1, 2) | 9 / 15 / 1023 |
+
+```bash
+sudo ./dcc wlp1s0 - --cam-static --cam-tx-ocb wlp1s0 --cam-edca vo
+sudo ./dcc wlp1s0 - --cam-static --cam-tx-ocb wlp1s0 --cam-edca 6 --cam-edca-vdev 0
+```
+
+* Without `--cam-edca` nothing is sent: the driver/mac80211 defaults apply.
+* The other three queues are sent with the driver defaults: mac80211 OCB values,
+  plus the ath11k `ocb_vo_*` overrides on VO. TXOP stays 0.
+* Mechanism: `WMI_VDEV_SET_WMM_PARAMS` through the ath11k nl80211 testmode
+  passthrough, the same one used by [edca-set](edca-set.md). Startup fails if
+  the OCB interface is not ath11k or the driver refuses the command.
+* mac80211 restores its defaults on OCB leave/join, interface down/up and
+  firmware recovery, and the firmware has no readback. DCC therefore re-sends
+  the values every 5 s. A failure is logged once, and so is the recovery.
+* On exit (Ctrl+C / SIGTERM) DCC sends the defaults back. After a crash or
+  `kill -9`, reset with `sudo ./edca-set <if> --vdev 0 --reset` or rejoin OCB.
+* Do not run `edca-set` against the same vdev while DCC uses `--cam-edca`: DCC
+  overwrites its values within 5 s.
+* `--cam-edca-vdev` (default 0) selects the OCB vdev; see
+  [finding the vdev id](edca-set.md#finding-the-vdev-id).
+* Effect measured with a second station loading the channel: see the
+  [edca-set results](edca-set.md#with-a-second-station-loading-the-channel-2026-12-01-1421-1425).
+  On an idle channel the parameters make almost no difference, as expected.
 
 ## Estimated airtime
 

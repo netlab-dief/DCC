@@ -19,6 +19,7 @@ CXX_SOURCES := src/app/main.cpp src/radio/CBRReader.cpp src/common/utils.cpp \
     src/dcc/dcc_state_machine.cpp src/dcc/airtime_gate.cpp src/radio/cbr_sampler.cpp \
     src/net/dcc_net.cpp src/net/gn_receiver.cpp src/net/dcc_network.cpp \
     src/dcc/dcc_access.cpp src/dcc/dcc_cross.cpp src/radio/dcc_radio.cpp src/radio/htt_cca.cpp src/radio/wireless_interface.cpp \
+    src/radio/edca_netlink.cpp src/radio/cam_edca.cpp \
     cam/cam_message.cpp cam/cam_sender.cpp
 C_OBJS := $(patsubst %.c,build/%.o,$(C_SOURCES))
 CXX_OBJS := $(patsubst %.cpp,build/%.o,$(CXX_SOURCES))
@@ -39,8 +40,8 @@ all: $(TARGET)
 # Standalone tools (not part of 'all').
 tools: edca-set
 
-edca-set: tools/edca/edca_set.cpp tools/edca/edca_wmi.h
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wextra $< -o $@ $(NL_LIBS)
+edca-set: tools/edca/edca_set.cpp src/radio/edca_netlink.cpp src/radio/edca_netlink.h src/radio/edca_wmi.h
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wextra $(filter %.cpp,$^) -o $@ $(NL_LIBS)
 
 $(TARGET): $(C_OBJS) $(CXX_OBJS)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -76,7 +77,7 @@ build/tests/test_cbr_sampler: src/radio/cbr_sampler.cpp
 build/tests/test_cam: src/net/dcc_net.cpp cam/cam_message.cpp cam/cam_sender.cpp src/dcc/airtime_gate.cpp $(C_OBJS)
 build/tests/test_dcc_net: src/net/dcc_net.cpp src/dcc/dcc_state_machine.cpp src/net/gn_receiver.cpp
 build/tests/test_htt_cca: src/radio/htt_cca.cpp
-build/tests/test_edca_wmi: tools/edca/edca_wmi.h
+build/tests/test_edca_wmi: src/radio/edca_wmi.h src/radio/cam_edca.h
 
 build/tests/test_radio_netlink: tests/test_radio_netlink.cpp build/src/radio/CBRReader.o \
     build/src/radio/htt_cca.o build/src/radio/rate_manager.o build/src/common/utils.o

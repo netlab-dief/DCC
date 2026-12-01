@@ -151,6 +151,8 @@ Reactive control with CAM and DCC_NET disabled is the default.
 | `--cam-station-id <id>` | `4316` | Unsigned 32-bit CAM station ID, 0–4294967295 |
 | `--cam-priority <0-7>` | `3` | QoS TID / user priority for injected CAM frames; with `--cam-tx-ocb`, passed as `SO_PRIORITY` 256+UP |
 | `--cam-tx-ocb <if>` | Off (monitor) | Send CAMs as Ethernet frames (EtherType 0x8947) on OCB interface `<if>` instead of radiotap injection; requires a CAM source; power/bitrate then target `<if>`; see [CAM over OCB](cam-ocb-transport.md) |
+| `--cam-edca vo\|vi\|be\|bk\|0-7` | Off (EDCA untouched) | ath11k OCB only, requires `--cam-tx-ocb`: sets the **BE** queue of the OCB vdev (the queue broadcast CAMs use on ath11k) to the standard AIFSN/CWmin/CWmax of the chosen category (VO 2/3/7, VI 3/7/15, BE 6/15/1023, BK 9/15/1023); `0-7` maps a user priority as `--cam-priority` does. Re-sent every 5 s, defaults restored on exit; see [CAM EDCA](cam-ocb-transport.md#cam-edca-on-ath11k---cam-edca) |
+| `--cam-edca-vdev <id>` | `0` | ath11k vdev id of the OCB interface for `--cam-edca` (0–255); requires `--cam-edca` |
 | `--cam-ocb-airtime-rate dcc\|6\|9\|12\|18\|24\|36\|48\|54` | `6` | Rate used by the OCB airtime **estimate** (the per-packet rate is not guaranteed); `dcc` assumes the requested multicast rate is honoured; requires `--cam-tx-ocb` |
 | `--cam-force-100ms` | Off | Force nominal 100 ms generation; requires a CAM source |
 | `--cbr-source survey\|htt` | `survey` | Local CBR backend: nl80211 survey deltas, or ath11k HTT CCA 100 ms windows ([HTT backend](cbr-htt.md)); given at most once; no fallback between backends |

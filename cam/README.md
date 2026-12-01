@@ -219,7 +219,9 @@ values are rejected. Startup reports the selected priority/category.
 The injected TID is a user priority, not a hardware queue number. mac80211 uses
 its priority/category mapping for QoS frames; actual queue behaviour depends on
 the driver and available queues. This flag does not configure AIFS, contention
-windows or TXOP. EDCA priority is separate from DCC worker scheduling and from
+windows or TXOP. On ath11k with `--cam-tx-ocb`, broadcast CAMs always use the BE
+queue whatever the priority. Use `--cam-edca` to set that queue's parameters
+([CAM EDCA on ath11k](../docs/cam-ocb-transport.md#cam-edca-on-ath11k---cam-edca)). EDCA priority is separate from DCC worker scheduling and from
 airtime admission.
 
 ## Estimated airtime

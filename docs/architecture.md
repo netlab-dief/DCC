@@ -33,6 +33,7 @@ flowchart LR
 | `DccAccess` | `src/dcc/dcc_access.*` | Own the sampler and one channel-wide gate; apply radio policy; serialize configuration, decoration and enqueue |
 | `DccRadio` / Linux backend | `src/radio/dcc_radio.*` | Isolate CBR acquisition, TX-power and bitrate operations; preserve synthetic CBR input |
 | `CBRReader` | `src/radio/CBRReader.*`, `src/radio/htt_cca.*` | Local CBR from the nl80211 survey (default) or the ath11k HTT CCA backend; the HTT debugfs I/O runs on its own worker so the sampler never blocks ([HTT backend](cbr-htt.md)) |
+| `CamEdca` | `src/radio/cam_edca.*`, `src/radio/edca_netlink.*`, `src/radio/edca_wmi.h` | Optional `--cam-edca`: writes the chosen category's AIFSN/CW into the ath11k OCB vdev's BE queue via WMI testmode; re-sent every 5 s from the main loop, defaults restored on exit ([CAM EDCA](cam-ocb-transport.md#cam-edca-on-ath11k---cam-edca)) |
 | `DccCross` | `src/dcc/dcc_cross.*` | Select local/global control input; evaluate reactive/adaptive policies; publish Access controls and channel resources |
 | `DccNetwork` | `src/net/dcc_network.*` | Own `dccnet::State` and `GnReceiver`; expose explicit local-input/resource ports and SHB decoration |
 | `DccFacilities` | `src/dcc/dcc_facilities.h` | Convert channel resource advice into the existing CAM generation lower bound |

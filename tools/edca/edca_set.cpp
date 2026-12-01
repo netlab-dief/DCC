@@ -2,15 +2,7 @@
 // sending WMI_VDEV_SET_WMM_PARAMS through the nl80211 testmode passthrough.
 // See docs/edca-set.md for usage, limits and the test procedure.
 
-#include "edca_wmi.h"
-
-#include <netlink/genl/ctrl.h>
-#include <netlink/genl/genl.h>
-#include <netlink/netlink.h>
-#include <linux/nl80211.h>
-#include <net/if.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "radio/edca_netlink.h"
 
 #include <cerrno>
 #include <cstring>
@@ -62,82 +54,12 @@ std::string read_file(const std::string& path) {
     return s.str();
 }
 
-// ath11k module parameters ocb_vo_* override VO at OCB join; 0 = not set.
-edca::Table driver_defaults() {
-    auto t = edca::ocb_defaults();
-    auto& vo = t[std::size_t(edca::Ac::vo)];
-    auto param = [](const char* name) -> unsigned {
-        const auto text = read_file(std::string("/sys/module/ath11k/parameters/") + name);
-        try { return text.empty() ? 0u : static_cast<unsigned>(std::stoul(text)); } catch (...) { return 0u; }
-    };
-    if (auto v = param("ocb_vo_aifsn")) vo.aifsn = v;
-    if (auto v = param("ocb_vo_cwmin")) vo.cwmin = v;
-    if (auto v = param("ocb_vo_cwmax")) vo.cwmax = v;
-    return t;
-}
-
 void print_table(const edca::Table& t, std::ostream& out) {
     out << "  AC  AIFSN  CWmin  CWmax  TXOP\n";
     for (std::size_t i = 0; i < edca::ac_count; ++i)
         out << "  " << edca::ac_names[i] << std::setw(7) << t[i].aifsn << std::setw(7) << t[i].cwmin
             << std::setw(7) << t[i].cwmax << std::setw(6) << t[i].txop
             << (t[i].txop ? " (" + std::to_string(t[i].txop * 32) + " us)" : std::string()) << "\n";
-}
-
-// Refuse anything that is not ath11k: raw WMI bytes must never reach the
-// testmode handler of another driver.
-void require_ath11k(const std::string& iface) {
-    std::error_code ec;
-    const auto driver = std::filesystem::read_symlink("/sys/class/net/" + iface + "/device/driver", ec);
-    if (ec) fail("cannot read the driver of " + iface + " (does it exist?)");
-    const auto name = driver.filename().string();
-    if (name.rfind("ath11k", 0) != 0) fail(iface + " uses driver '" + name + "', not ath11k; refusing to send raw WMI");
-}
-
-int ack_error(sockaddr_nl*, nlmsgerr* err, void* arg) {
-    *static_cast<int*>(arg) = err->error;
-    return NL_STOP;
-}
-int ack_done(nl_msg*, void* arg) {
-    *static_cast<int*>(arg) = 0;
-    return NL_STOP;
-}
-
-// NL80211_CMD_TESTMODE on <iface>; returns 0 or a negative errno.
-int send_testmode(unsigned ifindex, const std::vector<std::uint8_t>& testdata) {
-    std::unique_ptr<nl_sock, decltype(&nl_socket_free)> sock(nl_socket_alloc(), nl_socket_free);
-    if (!sock) fail("cannot allocate netlink socket");
-    if (genl_connect(sock.get()) < 0) fail("cannot connect to generic netlink");
-    const int family = genl_ctrl_resolve(sock.get(), "nl80211");
-    if (family < 0) fail("nl80211 not available");
-
-    std::unique_ptr<nl_msg, decltype(&nlmsg_free)> msg(nlmsg_alloc(), nlmsg_free);
-    if (!msg) fail("cannot allocate netlink message");
-    if (!genlmsg_put(msg.get(), NL_AUTO_PORT, NL_AUTO_SEQ, family, 0, 0, NL80211_CMD_TESTMODE, 0) ||
-        nla_put_u32(msg.get(), NL80211_ATTR_IFINDEX, ifindex) < 0 ||
-        nla_put(msg.get(), NL80211_ATTR_TESTDATA, static_cast<int>(testdata.size()), testdata.data()) < 0)
-        fail("cannot build netlink message");
-
-    int result = 1;
-    std::unique_ptr<nl_cb, decltype(&nl_cb_put)> cb(nl_cb_alloc(NL_CB_DEFAULT), nl_cb_put);
-    nl_cb_err(cb.get(), NL_CB_CUSTOM, ack_error, &result);
-    nl_cb_set(cb.get(), NL_CB_ACK, NL_CB_CUSTOM, ack_done, &result);
-    if (nl_send_auto(sock.get(), msg.get()) < 0) fail("cannot send netlink message");
-    while (result > 0) {
-        if (nl_recvmsgs(sock.get(), cb.get()) < 0 && result > 0) fail("no netlink answer");
-    }
-    return result;
-}
-
-std::string explain(int err) {
-    switch (-err) {
-    case EPERM: return "permission denied (run as root)";
-    case EOPNOTSUPP: return "testmode or WMI passthrough not supported by this driver";
-    case ENETDOWN: return "radio not running (bring the OCB interface up first)";
-    case ENODEV: return "interface not found by nl80211";
-    case EINVAL: return "rejected by the driver (missing attribute?)";
-    default: return std::strerror(-err);
-    }
 }
 
 } // namespace
@@ -198,7 +120,7 @@ int main(int argc, char** argv) {
         if (!c.aifsn && !c.cwmin && !c.cwmax && !c.txop)
             fail(std::string("--ac ") + edca::ac_names[std::size_t(c.ac)] + " without any value");
 
-    edca::Table table = driver_defaults();
+    edca::Table table = edca::driver_defaults();
     if (!reset && !from_defaults && saved) {
         if (saved->vdev_id == *vdev) table = saved->table;
         else std::cerr << "edca-set: state file is for vdev " << saved->vdev_id << ", starting from defaults\n";
@@ -229,11 +151,9 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    require_ath11k(iface);
-    const unsigned ifindex = if_nametoindex(iface.c_str());
-    if (!ifindex) fail("interface " + iface + " not found");
-    const int err = send_testmode(ifindex, edca::build_testdata(wmi));
-    if (err) fail("driver refused the command: " + explain(err));
+    try { edca::require_ath11k(iface); } catch (const std::exception& e) { fail(e.what()); }
+    const int err = edca::send_wmm_params(iface, *vdev, table);
+    if (err) fail("driver refused the command: " + edca::explain_error(err));
 
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(state_path).parent_path(), ec);
