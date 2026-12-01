@@ -85,6 +85,10 @@ and fall back to UP0. mac80211 treats OCB as QoS-capable in
   OCB broadcast frames depends on the kernel/driver header construction;
 * drivers with 802.3 encapsulation offload or firmware queues may apply their
   own mapping;
+* on ath11k (measured, see [edca-set](edca-set.md)) group-addressed CAMs use
+  the BE EDCA parameters whatever the priority: OCB Ethernet frames get the
+  non-QoS TID 16, and even injected QoS frames with TID 6 use BE. BE can be
+  tuned at runtime with `edca-set`;
 * AIFS/CW/TXOP are not configured by DCC;
 * values above 6 require `CAP_NET_ADMIN` (DCC runs as root).
 

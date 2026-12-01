@@ -24,17 +24,23 @@ C_OBJS := $(patsubst %.c,build/%.o,$(C_SOURCES))
 CXX_OBJS := $(patsubst %.cpp,build/%.o,$(CXX_SOURCES))
 PROJECT_HEADERS := $(wildcard src/*/*.h cam/*.h)
 TARGET = dcc
-TEST_NAMES := test_dcc_state_machine test_dcc_control test_cbr_sampler test_cam test_path_history test_console_log test_dcc_net test_dcc_architecture test_dcc_manager test_htt_cca test_ocb_topology
+TEST_NAMES := test_dcc_state_machine test_dcc_control test_cbr_sampler test_cam test_path_history test_console_log test_dcc_net test_dcc_architecture test_dcc_manager test_htt_cca test_ocb_topology test_edca_wmi
 ifeq ($(shell uname -s),Linux)
 TEST_NAMES += test_radio_netlink
 endif
 TEST_BINS := $(addprefix build/tests/,$(TEST_NAMES))
 
 .DEFAULT_GOAL := all
-.PHONY: all clean test test-cpp test-python
+.PHONY: all clean test test-cpp test-python tools
 -include $(C_OBJS:.o=.d) $(CXX_OBJS:.o=.d)
 
 all: $(TARGET)
+
+# Standalone tools (not part of 'all').
+tools: edca-set
+
+edca-set: tools/edca/edca_set.cpp tools/edca/edca_wmi.h
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wextra $< -o $@ $(NL_LIBS)
 
 $(TARGET): $(C_OBJS) $(CXX_OBJS)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -70,6 +76,7 @@ build/tests/test_cbr_sampler: src/radio/cbr_sampler.cpp
 build/tests/test_cam: src/net/dcc_net.cpp cam/cam_message.cpp cam/cam_sender.cpp src/dcc/airtime_gate.cpp $(C_OBJS)
 build/tests/test_dcc_net: src/net/dcc_net.cpp src/dcc/dcc_state_machine.cpp src/net/gn_receiver.cpp
 build/tests/test_htt_cca: src/radio/htt_cca.cpp
+build/tests/test_edca_wmi: tools/edca/edca_wmi.h
 
 build/tests/test_radio_netlink: tests/test_radio_netlink.cpp build/src/radio/CBRReader.o \
     build/src/radio/htt_cca.o build/src/radio/rate_manager.o build/src/common/utils.o
@@ -90,7 +97,7 @@ test-python:
 
 clean:
 	rm -rf build
-	rm -f $(TARGET)
+	rm -f $(TARGET) edca-set
 
 # Explicit opt-in hardware diagnostic; excluded from test/test-cpp.
 build/tests/check_radio_hardware: tests/check_radio_hardware.cpp src/radio/dcc_radio.cpp src/radio/rate_manager.cpp src/radio/TxPowerManager.cpp src/radio/CBRReader.cpp src/radio/htt_cca.cpp src/common/utils.cpp | $(COMPAT_HEADERS)

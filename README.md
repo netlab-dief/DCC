@@ -16,6 +16,7 @@ load exchange (DCC_NET), CSV telemetry and a terminal dashboard.
 | [Standards profile](docs/standards.md) | Fixed ETSI versions, requirement mapping and explicit project policies |
 | [Architecture](docs/architecture.md) | Modules, ownership, threads, timing, admission and failure handling |
 | [HTT CBR backend](docs/cbr-htt.md) | Optional ath11k HTT CCA (type 19) CBR source: configuration, counter semantics, limits and differences from the survey backend |
+| [edca-set](docs/edca-set.md) | Standalone tool: change the EDCA parameters of an ath11k OCB vdev at runtime through the testmode WMI passthrough, and its hardware test procedure |
 | [Field validation](docs/field-validation.md) | Real GPS, two-node DCC_NET, packet capture and acceptance checks |
 | [Radio validation](docs/radio-validation.md) | Completed hardware checks, CAM capture results and remaining limits |
 
