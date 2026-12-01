@@ -133,8 +133,8 @@ queue the CAMs use, with 3 runs of 5 s each, 200-byte payload.
   `ocb_burst_enable` is left at the firmware default.
 * Conclusion: the values are applied proportionally to what is configured, but
   a single node cannot measure them exactly. Real CAMs (one every 100 ms) are
-  never sent in bursts. Exact per-frame timing needs a second node loading the
-  channel.
+  never sent in bursts. The two-station test below confirms the values under
+  contention.
 
 > **Warning: never run with `ocb_tx_inflight=0` under load.** During this test,
 > after about a minute of saturating traffic with `ocb_tx_inflight=0`, the
@@ -148,6 +148,53 @@ queue the CAMs use, with 3 runs of 5 s each, 200-byte payload.
 > `/etc/modprobe.d/ath11k-v2x.conf`. After any `pdev ... recovered` message,
 > reload the module before trusting the radio. Recovery also resets the EDCA
 > values to the mac80211 defaults.
+
+### With a second station loading the channel (2026-12-01, 14:21–14:25)
+
+Node A (this board, `ocb_tx_inflight=1`) ran `edca_load.py` (200-byte
+broadcast, 3 runs of 10 s per row), with each standard row applied **to BE**.
+Board B, the same hardware on the same OCB channel with default BE EDCA,
+saturated the channel with UDP unicast to node A:
+
+```bash
+# node A
+iperf3 -s -1 -B 10.1.1.170 --timestamps -i 1
+# board B
+iperf3 -c 10.1.1.170 -u -b 100M -l 1400 -t 420 -i 1 --timestamps
+```
+
+| Row applied to node A's BE | Node A frames/s (run 1 · 2 · 3) | Mean | B datagrams received at A /s |
+| --- | --- | --- | --- |
+| B alone (before) | — | — | 754 |
+| VO 2/3/7 | 559.9 · 553.4 · 549.9 | **554** | 586 |
+| VI 3/7/15 | 524.1 · 527.0 · 521.5 | **524** | 564 |
+| BE 6/15/1023 | 374.4 · 379.3 · 372.9 | **376** | 587 |
+| BK 9/15/1023 | 289.6 · 284.4 · 291.5 | **288** | 617 |
+| AIFSN 15, CW 1023/1023 | 1.2 · 0.8 · 0.7 | **~1** | 750 |
+| VO again | 556.9 · 559.3 · 549.8 | **555** | 586 |
+
+What this establishes (node A's column is the measurement to rely on):
+
+* **Each row is applied and gives a distinct result** in the expected order
+  VO > VI > BE > BK. Under contention the differences are 30–50 %, against
+  1–2 % on an idle channel. Runs are stable, and going back to VO restores
+  the first value (554 → 555).
+* **AIFSN alone is applied.** BE and BK share CW 15/1023 and differ only in
+  AIFSN (6 vs 9): 376 vs 288 frames/s.
+* **Very slow values starve the node** (~1 frame/s): it almost never wins the
+  contention against a default-BE station.
+* The effect is much larger than the extra AIFS + mean backoff alone. Each
+  extra slot gives the competing station a chance to seize the channel
+  first, which costs a whole frame of the other station.
+* Board B's column agrees in direction: it gets less through when node A is
+  aggressive, and is back to its solo rate when node A starves. The
+  intermediate rows are noisy (VI below VO and BE), because node A cannot
+  receive while it transmits and B's unicast suffers retries and losses (B
+  offered 1200–1600 datagrams/s, ~750 arrived). Do not draw conclusions from
+  that column alone.
+* TXOP was not tested. No firmware crash occurred during this test
+  (`ocb_tx_inflight=1` on both boards). EDCA was reset to the defaults
+  afterwards.
 
 ## Hardware test procedure
 

@@ -51,6 +51,8 @@ def main():
     p.add_argument("--tid", type=int, default=0, help="TID 0-7 for mode 'monitor' (0,3=BE 1,2=BK 4,5=VI 6,7=VO)")
     p.add_argument("--seconds", type=float, default=5.0)
     p.add_argument("--size", type=int, default=200, help="payload bytes")
+    p.add_argument("--report-every", type=float, default=0.0,
+                   help="also print the tx_packets rate every N seconds, with wall-clock time")
     a = p.parse_args()
     if a.mode == "monitor" and not a.mon_if:
         p.error("mode 'monitor' needs --mon-if")
@@ -68,12 +70,19 @@ def main():
     sent = errors = 0
     end = time.monotonic() + a.seconds
     start = time.monotonic()
+    next_report = start + a.report_every if a.report_every > 0 else None
+    last_time, last_count = start, before[a.ocb_if]
     while time.monotonic() < end:
         try:
             sock.send(frame)
             sent += 1
         except OSError:
             errors += 1
+        if next_report is not None and time.monotonic() >= next_report:
+            now, count = time.monotonic(), tx_packets(a.ocb_if)
+            print(f"{time.strftime('%H:%M:%S')} {a.ocb_if} {(count - last_count) / (now - last_time):.1f}/s", flush=True)
+            last_time, last_count = now, count
+            next_report += a.report_every
     elapsed = time.monotonic() - start
     time.sleep(0.5)  # let the last frames complete
     after = {i: tx_packets(i) for i in counted}
