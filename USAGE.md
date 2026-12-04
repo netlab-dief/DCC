@@ -15,3 +15,5 @@ See [Internal CAM admission](docs/usage.md#internal-cam-admission).
 ## CAM telemetry
 
 See [CAM telemetry](docs/usage.md#cam-telemetry).
+
+For the complete reading map, see the [documentation index](docs/README.md).

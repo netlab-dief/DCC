@@ -127,7 +127,7 @@ sudo ./dcc wlp1s0 - --cam-static --cam-tx-ocb wlp1s0 --cam-edca 6 --cam-edca-vde
 * `--cam-edca-vdev` (default 0) selects the OCB vdev; see
   [finding the vdev id](edca-set.md#finding-the-vdev-id).
 * Effect measured with a second station loading the channel: see the
-  [edca-set results](edca-set.md#with-a-second-station-loading-the-channel-2026-12-01-1421-1425).
+  [edca-set results](edca-set.md#with-a-second-station-loading-the-channel-2026-12-01-14211425).
   On an idle channel the parameters make almost no difference, as expected.
 
 ## Estimated airtime
@@ -144,13 +144,23 @@ used. The model takes 26 bytes. That gives the same PSDU as the monitor frame fo
 the same CAM. No security header or A-MSDU is assumed.
 
 The rate cannot be frozen per packet, so the default model rate is **6 Mb/s**,
-the lowest 5 GHz OFDM rate. It gives the largest airtime whatever multicast rate
-the driver uses. The gate is therefore conservative, never disabled.
+the lowest 5 GHz OFDM rate. It gives the largest modelled airtime among the supported legacy OFDM rates,
+under the stated header/10 MHz/single-attempt assumptions. This is a conservative
+rate choice, not a guarantee covering arbitrary firmware transmissions.
 `--cam-ocb-airtime-rate dcc` uses the rate DCC requested instead. This is an
 assumption that the driver honours `mcast_rate`. A fixed value (`6`…`54`) asserts
-that rate. Timings use the same 10 MHz model as the monitor path. It is exact at
-10 MHz and overestimates 2× at 20 MHz. 5 MHz channels are rejected because the
+that rate. Timings use the same 10 MHz model as the monitor path. Its timing constants match 10 MHz and overestimate 2× at 20 MHz for the same
+modelled PSDU/rate; actual frame format/rate still needs measurement. 5 MHz channels are rejected because the
 model would underestimate.
+
+### DCC-rate estimate race
+
+`--cam-ocb-airtime-rate dcc` snapshots a requested rate before reservation. The
+controller can change the multicast rate before enqueue; no packet-specific RATE
+binds the OCB frame to the estimate. A faster old estimate followed by a slower
+configured rate can underestimate airtime (audit F08). The fixed default nominal
+6 estimate avoids this specific race. Higher fixed model rates also require
+independent justification.
 
 ## DCC_NET
 
@@ -161,9 +171,10 @@ interface's MAC, which is the GN address in OCB mode.
 
 ## Telemetry
 
-Counters are unchanged: generated, replaced, expired, invalidated, *Accodati*
-(successful `sendto()`, i.e. handed to the kernel), and *Contabilizzati (stima)*
-(estimated airtime charged to the gate). A successful `sendto()` does not
+Counters retain their meaning: Generated, Replaced, Expired, Invalidated,
+Submitted (successful `sendto()`, handed to the kernel) and Estimated_Accounted
+(estimated airtime charged to the gate). Console labels include `Accodati` and
+`Contabilizzati (stima)` respectively. A successful `sendto()` does not
 confirm physical transmission on either path.
 
 ## Automated checks
@@ -183,15 +194,19 @@ confirm physical transmission on either path.
 
 ## Hardware verification still required
 
-These checks have **not** been run on the radio. Do not treat them as passed:
+The [EDCA experiments](edca-set.md) provide host-specific queue/contention
+evidence; they do not complete the following end-to-end transport checks.
+Outstanding measurements include:
 
 1. Over-air frame: capture CAMs from `--cam-tx-ocb` on a second station or a
    monitor; check 802.11 header type (QoS vs non-QoS), LLC/SNAP `0x8947`, the
    GN/BTP/CAM payload and the source MAC.
 2. Actual bitrate: check the received rate for each DCC rate (6/12/24) after
    `SET_MCAST_RATE` on the target driver (ath11k firmware) at 10 MHz.
-3. EDCA: check that `--cam-priority` changes the hardware AC queue
-   (e.g. driver/debugfs queue counters) and whether a TID appears on air.
+3. EDCA: determine the actual broadcast queue and over-air TID on the target
+   driver/firmware. Do not expect `--cam-priority` to change channel access on
+   the tested ath11k, where both transports used BE parameters. Validate
+   `--cam-edca` separately under contention.
 4. TX power: check that per-vif power set on the OCB interface applies to
    these frames (received RSSI vs setting) and that readback matches.
 5. Airtime: compare estimates with measured channel occupancy.

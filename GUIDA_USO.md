@@ -8,3 +8,5 @@ Start with the [project overview](README.md), or open the dedicated
 
 For real GPS and two-node tests, see [field validation](docs/field-validation.md).
 Completed hardware checks are recorded in [radio validation](docs/radio-validation.md).
+
+For the complete reading map, see the [documentation index](docs/README.md).

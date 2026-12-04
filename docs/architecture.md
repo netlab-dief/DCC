@@ -8,22 +8,26 @@ Facilities adapter have distinct responsibilities. These are in-process C++
 interfaces, not additional network protocols or processes.
 
 ```mermaid
-flowchart LR
-    Radio["Linux radio backend"] --> ACC["DCC_ACC: local CBR and shared admission"]
-    ACC -->|"local CBR; estimated Ton; enqueue time"| CROSS["DCC_CROSS: resource evaluation and policies"]
-    CROSS -->|"airtime fraction; admission minimum; radio limits"| ACC
-    CROSS -->|"local CBR and aggregation target"| NET["DCC_NET: neighbour state and global CBR"]
-    RX["SHB reception"] --> NET
-    NET -->|"global CBR"| CROSS
-    CROSS -->|"channel resources"| FAC["Facilities: CAM generation advice"]
-    CROSS -->|"resource and TX feedback query"| NET
-    FAC --> CAM["CAM generation: newest pending message"]
-    CAM --> TX["CAM transmitter"]
-    ACC -->|"admission ticket"| TX
-    TX -->|"estimated enqueue accounting"| ACC
+flowchart TD
+    Radio["Linux radio backend"] --> ACC["ACC: acquisition, configuration and gate"]
+    ACC -->|"Local samples and TX feedback"| CROSS["CROSS: control policy and resource advice"]
+    CROSS -->|"Budget, deadline and radio requests"| ACC
+    RX["Monitor SHB reception"] --> NET["NET: neighbours and global CBR"]
+    CROSS -->|"Local input and resource port"| NET
+    NET -->|"Global control input"| CROSS
+    CROSS --> FAC["Facilities: CAM generation advice"]
+    FAC --> CAM["CAM producer and newest pending slot"]
+    CAM --> TX["CAM sender"]
+    TX -->|"Reserve and account"| ACC
     NET -->|"DCC-MCO decoration"| TX
-    TX --> Radio
+    TX -->|"Serialized enqueue"| ACC
+    ACC --> Radio
 ```
+
+The [developer guide](development.md) provides the source reading order, design
+rationale, startup/TX traces and extension points. This page documents contracts;
+[known limitations](known-limitations.md) identifies where current behaviour does
+not yet establish the intended standard semantics.
 
 ## Components and ownership
 
@@ -66,11 +70,14 @@ and applies radio settings. CROSS_Net exposes the resource query to NET. The SHB
 load-exchange implementation has no forwarding scheduler requiring those
 resources; the port is available to a future GN integration.
 
-When feedback exists, CROSS calculates estimated idle time as
-`ceil(Ton * (1 - CBRa) / CBRa)`. Suggested admission interval is separately
-`max(mode_minimum, ceil(Ton / CBRa))`. Before the first TX, the idle time and last
-forwarded time remain absent. Reactive generation advice uses the state minimum;
-adaptive advice defaults to 1000 ms until there is an airtime estimate.
+When feedback exists, CROSS calculates delta-derived estimated idle time as
+`ceil(Ton * (1 - CBRa) / CBRa)`. This field omits stricter state/radio guards and
+is not the complete enforced Toff (audit G03). Suggested admission interval is separately
+`max(mode_minimum, ceil(Ton / CBRa), Ton + regulatory_Toff)`. This is advice;
+the gate can further defer admission for retained debt or its rolling ledger.
+Before the first TX, idle time and last forwarded time remain absent, reactive
+advice uses the state minimum, and adaptive advice defaults to 1000 ms. After
+feedback, both modes derive advice from the estimated airtime and constraints.
 
 The CAM adapter clamps generation advice to 100–1000 ms. A capped generation
 interval does not cap radio debt. The existing `--cam-force-100ms` remains an
@@ -81,7 +88,11 @@ explicit experimental override of generation advice, with radio admission intact
 ACC owns the acquisition thread, the manager owns one controller worker, and NET
 optionally owns the receive/aggregation worker. CAM has separate generation and
 transmitter threads. Existing nominal acquisition and NET cadences remain 100 ms;
-adaptive delta updates use consecutive UTC sample pairs ending every 200 ms.
+adaptive updates use consecutive UTC-slot-labelled pairs ending in even slots.
+NET wakes control at its random aggregation phase rather than a separate UTC
+200 ms timer. HTT firmware windows are not accurately timestamped in the scalar
+reader contract; lost-window counts do not reach controller continuity checks.
+These open findings are summarized in [known limitations](known-limitations.md).
 
 Every accepted control observation refreshes the Access deadline, including odd
 adaptive slots that do not update delta. Startup/recovery in adaptive mode needs
@@ -117,9 +128,12 @@ Ethernet) and GN offset; DCC-MCO decoration and lifetime updates use that offset
 and radiotap/sequence operations are monitor-only. OCB uses the multicast
 rate command for broadcast traffic; other modes use the legacy bitrate mask.
 Rate errors propagate just like power errors. Netlink send/receive
-waits have checked 80 ms socket timeouts, including family resolution. ACK success
-confirms configuration acceptance, not the over-air bitrate; the packet-specific
-radiotap RATE remains the basis of the estimate.
+waits have checked 80 ms socket timeouts, including family resolution. ACK success confirms configuration acceptance, not the over-air bitrate.
+Monitor estimates use the packet-specific radiotap RATE; OCB estimates use the
+explicit model rate (default nominal 6). With OCB `dcc` estimation, a concurrent
+multicast-rate change can invalidate the frozen estimate (F08). Required NET
+power readback is checked for availability/finiteness, not against the requested
+upper limit (F12).
 
 Shutdown joins CAM generation/TX, wakes and stops NET/acquisition, joins control,
 and leaves admission disabled. Restart resets controller pairing and acquisition;
@@ -157,7 +171,7 @@ Sources remain grouped under `src/`; CAM codec/schemas stay in `cam/`. Make puts
 objects, dependencies and tests under `build/` and the application at `./dcc`.
 Forwarding headers preserve CAM's historical relative include paths.
 
-`make test` includes ten portable C++ suites, including architecture integration,
+`make test` includes 12 portable C++ suites, including architecture integration,
 the real manager with a simulated radio and the HTT CCA parser/continuity/path
 resolution suite, plus Python tests. Linux also runs synthetic Netlink survey
 parsing, the HTT `CBRReader` worker end to end on emulated debugfs files, and

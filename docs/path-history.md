@@ -5,6 +5,12 @@ changed coordinate. This reduces stationary GPS noise and straight-road payloads
 while retaining sampled corners and curves. It does not change CAM generation
 timing or LF scheduling.
 
+[Documentation](README.md) · [CAM](../cam/README.md) · [Validation](validation.md)
+
+The algorithm description applies to the current selector. The dated radio
+section records its original validation; historical suite counts are not current
+coverage totals.
+
 ## Reference and conformance boundary
 
 [ETSI EN 302 637-2 V1.4.1](https://www.etsi.org/deliver/etsi_en/302600_302699/30263702/01.04.01_60/en_30263702v010401p.pdf),

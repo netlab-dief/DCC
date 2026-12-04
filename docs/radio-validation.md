@@ -6,6 +6,12 @@ The validated host has `wlan0` and monitor `wlan2` on phy0, with OCB at
 5900 MHz / 10 MHz. `wlan1` is a separate managed interface on phy1 and was not
 used for CAM injection. Interface names must be verified on each host.
 
+This is an initial historical report. Later [same-day revalidation](revalidation-2026-11-19.md)
+includes real GPS, and the [2026-12-01 EDCA experiments](edca-set.md) add contention
+measurements on a particular patched ath11k. For consolidated evidence and open
+work see [validation](validation.md); the remaining-work list below describes
+what had not been checked in this initial run.
+
 ## Configuration checks
 
 The production Linux radio backend was exercised with `wlan0` as its first

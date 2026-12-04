@@ -4,6 +4,9 @@
 [DCC_NET](dcc-net.md) · [Completed radio validation](radio-validation.md)
 
 This procedure checks real GPS input and reception by an independent radio.
+It is a reproduction/acceptance procedure, not a record that all steps passed.
+Later [local revalidation](revalidation-2026-11-19.md) demonstrated real GPS;
+independent NET reception remains an open item in the [evidence overview](validation.md).
 The commands use `wlan0` as the controlled OCB interface and `wlan2` as its
 radiotap monitor. Adapt names and serial paths on each host. Run DCC commands
 from the repository root; logs are written in the current directory.
@@ -205,7 +208,7 @@ true two-hop aggregation test, use at least three nodes with a controlled
 reception topology; two nodes alone cannot establish hidden-neighbour behaviour.
 
 After the synthetic test, stop B and restart without `--fake-cbr` to restore
-survey input. A missing `fake_cbr_value` also falls back to survey input, but
+survey input. A missing `fake_cbr_value` also falls back to the selected radio backend, but
 changing source requires fresh consecutive samples before admission resumes.
 
 ### Combine GPS and NET

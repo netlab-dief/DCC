@@ -13,7 +13,7 @@ internal per-packet airtime gate. Integrated CAM generation is optional.
 - [Radio preparation](#radio-preparation)
 - [Command-line reference](#command-line-reference)
 - [Running DCC](#running-dcc)
-- [Controllers](#controllers)
+- [Controllers and radio command paths](#controllers)
 - [CBR acquisition and validity](#cbr-acquisition-and-validity)
 - [Telemetry](#telemetry)
 - [Terminal dashboard](#terminal-dashboard)
@@ -22,6 +22,14 @@ internal per-packet airtime gate. Integrated CAM generation is optional.
 - [Troubleshooting](#troubleshooting)
 - [Tests and hardware validation](#tests-and-hardware-validation)
 - [Opt-in radio hardware check](#opt-in-radio-hardware-check)
+
+## Scope and reading order
+
+Use this guide for operation, [architecture](architecture.md) and
+[development](development.md) for implementation, and [validation](validation.md)
+for interpreting results. The [known limitations](known-limitations.md) include
+open HTT/NET timing, GN semantics and configured-power checks. Runtime console
+labels remain partly Italian; English field definitions are provided below.
 
 ## Installation and build
 
@@ -63,21 +71,25 @@ The program always takes two positional arguments:
 
 | Argument | Operations |
 | --- | --- |
-| First: network interface, e.g. `wlan0` | Active-channel survey counters, TX power and legacy bitrate configuration |
-| Second: radiotap interface, e.g. `wlan2` | Integrated CAM injection and optional SHB reception |
+| First: measurement interface, e.g. `wlan0` | CBR acquisition; also power/rate control unless OCB TX is selected |
+| Second: monitor, e.g. `wlan2`, or `-` | Monitor CAM injection and/or NET reception; `-` when neither is needed |
+| `--cam-tx-ocb <if>` | Optional OCB CAM TX; power and multicast-rate configuration target this interface |
 
-The first argument is the controlled radio: surveys, TX power and bitrate all
-use it. In OCB mode, bitrate configuration uses `NL80211_CMD_SET_MCAST_RATE`
+The first argument selects measurement. By default, power and bitrate target
+that interface too. With `--cam-tx-ocb <if>`, both configuration operations target
+`<if>` instead; measurement stays on the first interface. In OCB mode, bitrate configuration uses `NL80211_CMD_SET_MCAST_RATE`
 for broadcast/multicast traffic; in other modes it uses the 5 GHz legacy mask
 (`NL80211_CMD_SET_TX_BITRATE_MASK`). Interface names are examples, not roles:
 check `iw dev` and the PHY before choosing them.
 
-The second argument is only for CAM injection and DCC_NET reception. Without
-CAM and DCC_NET it is unused; two positional arguments are still required and
-`sudo ./dcc wlan0 wlan0` is valid for local control only. With CAM or DCC_NET,
-use a distinct radiotap monitor on the controlled PHY, for example `wlan2`.
-An unrelated managed interface named `wlan2` is not a substitute for that monitor.
-DCC does not create interfaces or configure mode, channel or width.
+The second argument is used for monitor CAM injection and DCC_NET reception.
+Two positional arguments are always required. Use `sudo ./dcc wlan0 -` for
+control only. OCB CAMs without NET also accept `-`; monitor CAMs or NET require
+an active radiotap monitor on the same PHY/channel, for example `wlan2`.
+An unrelated managed radio is not a substitute. Monitor-only TX does not fully
+validate this relationship at startup, so inspect it explicitly. OCB TX has
+stronger read-only topology checks. DCC does not create interfaces or configure
+mode, channel or width.
 
 For a dedicated radio that supports OCB and is not already joined, an example
 setup matching the validated channel is:
@@ -252,9 +264,19 @@ This interval is distinct from idle time `Toff` and the CAM generation interval.
 Controller observations are recorded in telemetry. With CAM enabled, `[CAM MONITOR]` reports lifecycle counters,
 driver enqueue frequency, timing and estimated accounting.
 
-Some runtime messages remain in Italian. For example, `Invii al driver` means
-driver enqueues, and `Contabilizzati (stima)` means accounted using an estimate.
-The documentation's English descriptions do not change these console labels.
+Runtime messages remain partly Italian. The English documentation retains the
+actual console labels so they can be matched during a run:
+
+| Console label | English meaning |
+| --- | --- |
+| `Generati` / `Sostituiti` | Generated / replaced pending CAMs |
+| `Scaduti` / `Invalidati` | Expired / source-invalidated CAMs |
+| `Accodati` | Successful driver enqueues (`Submitted`) |
+| `Contabilizzati (stima)` | Estimated-airtime accounting accepted |
+| `Invii al driver` | Driver enqueue frequency, not received frequency |
+| `Errori TX` | TX-path errors |
+| `Attesa media` / `Invio medio` | Mean queue wait / send-callback duration |
+| `ATTENZIONE` | Warning; inspect the following reason |
 
 The controller attempts `SCHED_FIFO` scheduling at priority 70. Failure is logged;
 the worker can continue with ordinary scheduling. This thread priority is
@@ -274,7 +296,7 @@ threshold must persist for 1 second to move upward; CBR below its lower threshol
 must persist for 5 seconds to move downward. Invalid input or discontinuity resets
 that persistence.
 
-| State | Initial CBR range | Requested power | Requested legacy bitrate | Gate minimum | Normal CAM generation lower bound |
+| State | Initial CBR range | Requested power | Requested legacy bitrate | Gate minimum | State-derived CAM lower bound |
 | --- | --- | --- | --- | --- | --- |
 | `RELAXED` | <30% | 23 dBm | 6 Mb/s | 50 ms | 100 ms |
 | `ACTIVE_1` | 30–<40% | 19 dBm | 12 Mb/s | 100 ms | 100 ms |
@@ -282,15 +304,22 @@ that persistence.
 | `ACTIVE_3` | 50–<65% | 13 dBm | 24 Mb/s | 400 ms | 400 ms |
 | `RESTRICTIVE` | ≥65% | 10 dBm | 24 Mb/s | 1000 ms | 1000 ms |
 
-These are project settings. Gate minima and generation lower bounds are separate:
-a stationary source still normally generates at 1 Hz. The reactive gate also
-uses delta `0.03`; airtime debt can delay admission beyond the state minimum.
-Radio values are requests whose application depends on the driver.
+These are project settings. The last column is the state minimum clamped to
+100–1000 ms. Before first TX, that is the reactive Facilities advice; after TX,
+the airtime/delta and radio guards can increase it, still clamped to 100–1000 ms
+for generation. A stationary source normally generates at 1 Hz. Reactive delta
+is `0.03`; the gate can delay admission beyond generation advice because debt
+and the rolling ledger remain independent. Radio values are requests whose
+application depends on the driver.
 
 ### Adaptive mode
 
-The historical `--limeric` flag selects `DccAdaptive`. It processes consecutive
-100 ms samples in pairs ending at UTC-aligned 200 ms boundaries. Internal CBR and
+The historical `--limeric` flag selects `DccAdaptive`. It pairs observations
+labelled with consecutive UTC 100 ms slots and updates on an even ending slot.
+Local sampling uses UTC-aligned deadlines, but updates execute after acquisition
+and scheduling. With NET, control wakes at NET's randomized aggregation phase;
+there is no independent UTC-aligned 200 ms execution timer (audit F04). HTT also
+has unresolved window timestamp/continuity issues (F01/F02). Internal CBR and
 delta values are fractions, not percentages.
 
 ```text
@@ -312,16 +341,33 @@ advisory rate and controller CBR; enabling NET changes that CBR input to global
 CBR without changing the adaptive parameters. The implementation is based on
 [ETSI TS 102 687 V1.2.1, §5.4](https://www.etsi.org/deliver/etsi_ts/102600_102699/102687/01.02.01_60/ts_102687v010201p.pdf).
 
+### Radio settings and command paths
+
+| Setting/path | What DCC does | What it establishes |
+| --- | --- | --- |
+| TX power | `TxPowerManager` sends a fixed-power nl80211 request to the control interface | Requested configuration; NET additionally reads configured power |
+| OCB broadcast rate | `RateManager` sends `NL80211_CMD_SET_MCAST_RATE` | Kernel acceptance of a multicast-rate request, not packet-specific RF rate |
+| Other interface types | `RateManager` sends a 5 GHz legacy `NL80211_CMD_SET_TX_BITRATE_MASK` | Allowed legacy-rate configuration, subject to driver support |
+| Monitor CAM RATE | `set_legacy_rate()` writes the selected nominal rate into the frame's radiotap header before admission | Per-frame requested rate used by the airtime model |
+| OCB CAM estimate | Default fixed nominal 6, or explicit `--cam-ocb-airtime-rate` | Model input; no radiotap field is added |
+| Driver `fixed_rate` debugfs/sysfs controls | Not written by this application | External driver-specific configuration, not part of this control path |
+
+`set_legacy_rate()` edits packet bytes; it is not another `iw` command. The
+control interface is the first argument unless `--cam-tx-ocb <if>` is selected.
+The monitor's name does not select power/rate control. At 10 MHz the physical
+rate corresponding to a nominal Linux legacy label is half that label; telemetry
+`MCS_Netlink` is a historical name, not an HT/HE MCS index.
+
 ## CBR acquisition and validity
 
 A dedicated `CbrSampler` thread reads the active-channel survey through
 `NL80211_CMD_GET_SURVEY` and calculates `delta_busy / delta_active`. With
 `--cbr-source htt` it instead receives the newest native 100 ms firmware window
 (`rx_clear / cnt`, no delta) from an ath11k HTT worker thread; the read itself
-performs no I/O. See [HTT CBR backend](cbr-htt.md) for its validity rules. The first
-reading establishes a baseline. Only this thread accesses the radio reader or
-synthetic input file. Each observation has a fractional value, monotonic
-acquisition timestamp, UTC 100 ms slot, sequence number and validity flag.
+performs no I/O. See [HTT CBR backend](cbr-htt.md) for its validity rules. The survey's first reading establishes a baseline;
+HTT primes its history separately. The sampler alone calls the reader API or reads synthetic input;
+HTT's dedicated worker performs debugfs I/O. Each observation has a fractional
+value, a sampler-assigned monotonic timestamp, UTC 100 ms slot, sequence number and validity flag.
 Callback entry/exit timestamps bracket the unknown survey snapshot instant.
 Every possible measurement duration must lie in 90–110 ms to accept the nominal
 100 ms window. This +/-10 ms tolerance is a project acquisition policy, not an
@@ -333,7 +379,8 @@ RX/TX counters remain optional and missing values are reported unavailable.
 
 Reads use absolute nominal UTC-aligned 100 ms deadlines, so processing time is
 not added to each period. The synchronized queue holds 16 observations. A late
-read, invalid value, missing window or source change interrupts continuity;
+read, invalid value, missing sampler observation or source change interrupts
+continuity as visible to the sampler;
 recovery requires a new baseline and a complete window. An old observation is
 never reused as a new measurement.
 
@@ -342,13 +389,22 @@ admission and reset continuity. Reactive persistence uses acquisition timestamps
 Budget validity is measured from acquisition, so delayed processing does not
 refresh stale data. The production gate enforces the same 150 ms deadline,
 including when control stalls. Adaptive validity is refreshed on every valid
-100 ms observation without changing the 200 ms delta-update cadence. Netlink I/O has 80 ms timeouts per wait; a compound
-operation may take longer and can invalidate its window. Actual timing depends
+100 ms observation without changing the even-ending-slot delta-update rule.
+Netlink I/O has 80 ms timeouts per wait; a compound operation may take longer and can invalidate its window. Actual timing depends
 on Linux scheduling and the driver.
 
 The monitor reads the sampler directly. Under NET, the separate receiver worker
 combines local samples with neighbour observations; missing local input cannot
 be replaced by neighbour data. Shutdown wakes timer and sample waiters.
+
+### HTT timing caveat
+
+The current reader returns only a scalar. The sampler timestamps the current
+callback even when HTT delivers the preceding request's firmware result. Its
+150 ms deadline therefore does not prove actual firmware-window freshness.
+Lost firmware-window counts are logged but do not break controller continuity.
+See [HTT limitations](cbr-htt.md#control-timing-limitations) before using HTT data
+to evaluate algorithm timing or measurement accuracy.
 
 ## Telemetry
 
@@ -365,7 +421,7 @@ bitrate fields describe requests; they do not certify hardware application.
 | `Timestamp` | Local date/time in ISO-style format with microseconds, without a timezone offset |
 | `CBR_Percent` | Controller input in percent: local normally, global with NET |
 | `State_Mode` | Reactive state or `LIMERIC` |
-| `Interval_ms` | Reactive gate minimum or adaptive advisory interval |
+| `Interval_ms` | Suggested admission interval from CROSS resources: state minimum before first reactive TX; thereafter includes estimated airtime/delta and radio guards |
 | `Tx_Power_dBm` | Requested power in dBm |
 | `MCS_Netlink` | Requested legacy bitrate in Mb/s; the historical column name is retained |
 | `HW_Config_Changed` | `YES` on a reactive state change or adaptive delta update; not hardware confirmation |
@@ -500,7 +556,8 @@ printf '0.70\n' > fake_cbr_value
 rm fake_cbr_value
 ```
 
-A missing/unreadable file or an unparseable number falls back to the radio.
+A missing/unreadable file or an unparseable number falls back to the selected
+radio backend (survey by default).
 A successfully parsed out-of-range value is an invalid observation. Source
 changes interrupt continuity and re-prime radio measurements.
 
@@ -515,6 +572,11 @@ to output `cbr`, logs its trace to `cbr_trace_log.csv` and writes every 150 ms
 by default; DCC still samples on nominal 100 ms ticks. Synthetic CBR replaces
 only measurement input. Power/bitrate requests and enabled CAM transmissions
 continue to use real interfaces. `--fake-cbr` is incompatible with `--limeric`.
+
+Stopping the generator leaves its last value in place. After stopping both
+processes, remove `fake_cbr_value` before a new experiment, or restart DCC without
+`--fake-cbr`. The file has no sample timestamp or expiry. Keep generator timing
+arguments positive; not every invalid numeric combination is rejected.
 
 ### Generator options
 
@@ -546,7 +608,7 @@ columns `timestamp_iso`, `t_rel_s`, `phase` and `cbr_value`.
 | --- | --- |
 | Missing-argument error (`Errore: Parametri mancanti!`) | Supply both interface names before the options |
 | Interface not found | Inspect `ip link show` and `iw dev`; bring the intended interface up if needed, e.g. `sudo ip link set wlan0 up` |
-| `Operation not supported` setting bitrate | Check the **first** interface and its driver. OCB requires multicast-rate support; other modes require a 5 GHz legacy bitrate mask. The second argument must not be used to select the bitrate radio. |
+| `Operation not supported` setting bitrate | Check the radio-control interface and driver: first argument by default, `--cam-tx-ocb <if>` when selected. OCB requires multicast-rate support; other modes require a 5 GHz legacy mask. |
 | Netlink operation denied | Run with the required privileges; check driver support for fixed power and legacy bitrate on the configured band |
 | Missing build libraries | Check `pkg-config --cflags --libs libnl-3.0 libnl-genl-3.0` and install the development packages above |
 | Synthetic CBR ignored | Use `--fake-cbr`, the exact filename `fake_cbr_value`, the DCC working directory and a fraction such as `0.35`; disable `--limeric` |
@@ -574,9 +636,10 @@ synthetic generator, dashboard and CLI validation.
 CLI tests require a built application binary and skip if it is absent. No radio
 is required.
 
-On Linux the suite runs nine C++ executables and 13 Python tests. The portable
-C++ subset has eight executables; the ninth checks Linux Netlink parsing and
-error handling without live radio configuration.
+The Makefile currently lists 12 portable C++ executables and adds
+`test_radio_netlink` on Linux. Python tests are discovered dynamically; CLI tests
+skip if `./dcc` is absent. See [validation](validation.md) for coverage and the
+difference between software tests and physical evidence.
 
 Validate injection, survey counters, EDCA queue selection, requested bitrate,
 power readback and estimated airtime using the target Linux driver and radio.

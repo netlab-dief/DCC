@@ -11,6 +11,15 @@ the Authorization Ticket / BitmapSsp signing requirement of EN 302 637-2
 V1.4.1 §6.2.2.2. Successful decoding and DCC tests do not remove this gap.
 See the [complete revalidation](revalidation-2026-11-19.md) for evidence and limits.
 
+## Read this profile with the implementation status
+
+The mapping below identifies intended mechanisms and existing coverage; it is not
+a statement that every clause is satisfied. The [current limitations](known-limitations.md)
+and [2026-12-04 audit](audit-standard-2026-12-04.md) qualify it: HTT timestamp/gap
+handling, adaptive execution phase under NET, monitor topology checks, GN mobility
+and acquisition time, power-upper-limit verification and CROSS idle advice remain
+open. Accurate equations or passing synthetic tests do not close these findings.
+
 ## References
 
 | Function | Fixed reference |
@@ -44,8 +53,8 @@ applicable normative limits.
 | Reference / category | Implementation and verification |
 | --- | --- |
 | TS 103 175 §§5–6: entity responsibilities and management exchanges, normative/conditional | `DccAccess`, `DccCross`, `DccNetwork`; typed `AccessControl`, `NetworkInput` and `ChannelResources`; architecture and manager integration suites |
-| TS 103 175 §6.3: airtime/idle-time exchange | Estimated `TxFeedback` and distinct `estimated_idle_time` in CROSS; resource-unit tests. Actual PHY duration/timestamp needs radio validation |
-| TS 102 687 §5.4: adaptive equations and cadence, normative when selected | `DccAdaptive` evaluated by CROSS, paired UTC samples, local/global selection; controller and architecture tests |
+| TS 103 175 §6.3: airtime/idle-time exchange | Estimated `TxFeedback` and delta-derived `estimated_idle_time` in CROSS; resource-unit tests. Idle advice omits stricter gate guards (G03); actual PHY duration/timestamp needs radio validation |
+| TS 102 687 §5.4: adaptive equations and cadence, normative when selected | `DccAdaptive` equations evaluated by CROSS, UTC-slot-labelled pairs and local/global selection tested; execution phase under NET and HTT measurement provenance remain open (F01/F02/F04) |
 | TS 102 687 §5.3: reactive state progression, normative when selected | `DccStateMachine`; transition/persistence tests |
 | TS 102 687 Annex A: reactive parameter examples, informative | Current project table is preserved: 50/100/200/400/1000 ms. It is not labelled an exact reproduction of either Annex A example |
 | TS 102 687 Annex B: gate example, informative | Shared typed admission gate; conservative estimated enqueue accounting deliberately differs from the example |

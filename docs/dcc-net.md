@@ -7,6 +7,11 @@ DCC_NET receives neighbour load from GeoNetworking single-hop broadcast (SHB)
 frames, computes global CBR and optionally advertises local load through
 integrated CAMs. It is disabled by default.
 
+For the overall operating sequence see [usage](usage.md). Before interpreting
+standards/timing claims, read [known limitations](known-limitations.md): NET is
+optional for experiments but conditionally required by the declared GN/ITS-G5
+profile; current security and adaptive execution phase remain incomplete.
+
 ## Enable DCC_NET
 
 ```bash
@@ -27,9 +32,10 @@ local CBR, and the four reserved SHB media-dependent bytes remain zero.
 ## Radio and power requirements
 
 Use Linux, raw-socket privileges, an ITS-G5 radio and a radiotap monitor already
-configured on the intended channel. The second interface receives SHB and injects
-CAMs; the first supplies surveys, TX power and bitrate configuration. OCB broadcast
-rate uses the multicast-rate command; injected CAMs carry radiotap RATE.
+configured on the intended channel. The second interface receives SHB and, by default, injects CAMs; the first
+selects CBR measurement and default power/rate control. With `--cam-tx-ocb <if>`,
+CAM TX and power/rate control use `<if>` while reception stays on the monitor.
+OCB broadcast rate uses the multicast-rate command; injected CAMs carry radiotap RATE.
 See [interface setup](usage.md) for creating the monitor. NET verifies through
 sysfs that both interfaces share a PHY. It supports one fixed ITS-G5 channel per
 instance and does not configure monitor mode, channel or width. Do not change
@@ -56,9 +62,10 @@ controller cannot change power between field construction and driver enqueue.
 A configuration/readback failure terminates NET with an error instead of
 advertising assumed power.
 
-The driver must expose power on the survey interface and apply that configuration
-to monitor-injected frames. Readback confirms configuration, rather than measuring
-each packet's radiated EIRP.
+The driver must expose configured power on the control interface and apply it
+to the transmitted frames. Readback confirms an available configured value; the
+current Access code does not compare it with the requested upper limit (F12).
+It does not measure each packet's radiated EIRP.
 
 ## Neighbour state and aggregation
 
@@ -103,10 +110,14 @@ controller's unchanged `0.68` target.
 ## Controller integration and freshness
 
 Each global snapshot is consumed at most once. Reactive transitions use global
-CBR; adaptive control feeds it into the existing filter with the same 200 ms
-update cadence and parameters. CBR-based radio policies also use global input.
+CBR; adaptive control feeds slot-labelled consecutive pairs into the existing
+filter with unchanged parameters. It wakes at NET's random aggregation phase,
+not an independent UTC 200 ms timer; even-slot selection alone does not establish
+execution phase (audit F04). CBR-based radio policies also use global input.
 
-Invalid, stale, repeated or skipped local observations invalidate NET control;
+Invalid, stale, repeated or skipped local observations visible in the sampler
+contract invalidate NET control; HTT firmware gaps are not fully propagated
+through that contract (F01/F02).
 neighbours cannot replace missing local measurement. A trigger delayed by more
 than 150 ms breaks continuity, and recovery again requires two valid intervals.
 Global snapshots are valid for 150 ms. The production gate uses an explicit deadline bounded by both control and

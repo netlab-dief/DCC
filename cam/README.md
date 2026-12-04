@@ -1,10 +1,10 @@
 # Integrated CAM generator
 
-[Overview](../README.md) · [Usage](../USAGE.md) ·
-[Architecture](../CODEBASE_ANALYSIS.md) · [DCC_NET](../DCC_NET.md)
+[Overview](../README.md) · [Usage](../docs/usage.md) ·
+[Architecture](../docs/architecture.md) · [DCC_NET](../docs/dcc-net.md)
 
 The integrated sender constructs CAMs, encapsulates them in GeoNetworking SHB
-frames and injects them through the second interface passed to `dcc`. It uses
+frames and sends them through the monitor (default) or an explicit OCB interface. It uses
 the internal DCC airtime gate directly, with admission and accounting inside
 the same process.
 
@@ -24,7 +24,7 @@ sudo ./dcc wlan0 wlan2 --limeric --cam-static --cam-station-id 4316
 
 Select one source. Station ID defaults to `4316`, QoS priority to `3`, and normal
 vehicle generation is enabled unless `--cam-force-100ms` is supplied. See the
-[option reference](../USAGE.md#command-line-reference) for validation and defaults.
+[option reference](../docs/usage.md#command-line-reference) for validation and defaults.
 
 ### OCB transport
 
@@ -39,6 +39,15 @@ sudo ./dcc wlan0 - --cam-static --cam-tx-ocb wlan0
 No radiotap RATE exists on that path. Broadcast data uses the driver multicast
 rate and the airtime estimate uses an explicit model rate (6 Mb/s by default).
 Priority goes through `SO_PRIORITY`. See [CAM over OCB](../docs/cam-ocb-transport.md).
+
+## Reading this guide
+
+[Documentation index](../docs/README.md) provides the overall reading path.
+Generation decides when a CAM exists; admission decides when an enqueue may be
+attempted; submission is successful kernel acceptance; accounting charges the
+estimate. These are separate events. The [developer guide](../docs/development.md)
+traces their implementation, and [known limitations](../docs/known-limitations.md)
+records GN timestamp/mobility and OCB rate-estimation gaps.
 
 ## Source data and timestamps
 
@@ -101,6 +110,13 @@ when RMC supplies no speed; GN uses zero as an unknown-value fallback. The old
 GN zero alone therefore does not prove standstill. Available speeds are preserved
 in both encodings, including the maximum available CAM value of 16382 cm/s.
 
+### GeoNetworking fields requiring follow-up
+
+GN Common Header mobility flags currently remain zero even for moving vehicle
+sources. GN TST uses packet generation time while CAM time can retain an earlier
+GPS fix. Correct epoch conversion does not resolve acquisition semantics.
+These are open findings F06/F07 in the [code audit](../docs/audit-standard-2026-12-04.md).
+
 ## Generation policy
 
 Normal generation implements the vehicle timing policy described in
@@ -130,7 +146,7 @@ generates at 1 Hz; motion may raise this to 10 Hz within DCC and fix availabilit
 limits. Static mode behaves as a stationary vehicle and supplies no simulated
 motion triggers.
 
-| Reactive state | DCC gate minimum | Normal CAM generation lower bound |
+| Reactive state | DCC gate minimum | State-derived CAM lower bound |
 | --- | --- | --- |
 | `RELAXED` | 50 ms | 100 ms |
 | `ACTIVE_1` | 100 ms | 100 ms |
@@ -138,8 +154,10 @@ motion triggers.
 | `ACTIVE_3` | 400 ms | 400 ms |
 | `RESTRICTIVE` | 1000 ms | 1000 ms |
 
-These are lower bounds, not fixed generation periods. The stationary timer
-remains 1000 ms in every state.
+The last column clamps the state minimum to 100–1000 ms; it is not a fixed
+generation period. After TX feedback, Facilities advice can increase with the
+estimated airtime/delta and radio guards, still clamped to 100–1000 ms. The
+stationary generation timer remains 1000 ms in every state.
 
 ### Forced 100 ms generation
 
@@ -229,11 +247,11 @@ CAM DP2 is also discussed in
 Changing TID retains the CAM's TC2. Missing, negative, nonnumeric or out-of-range
 values are rejected. Startup reports the selected priority/category.
 
-The injected TID is a user priority, not a hardware queue number. mac80211 uses
-its priority/category mapping for QoS frames; actual queue behaviour depends on
-the driver and available queues. This flag does not configure AIFS, contention
-windows or TXOP. On ath11k with `--cam-tx-ocb`, broadcast CAMs always use the BE
-queue whatever the priority. Use `--cam-edca` to set that queue's parameters
+The injected TID is a user priority, not a hardware queue number. The table
+above describes the logical mapping; actual queue selection depends on the
+driver/firmware. This flag does not configure AIFS, contention windows or TXOP.
+On the tested patched ath11k, broadcast CAMs used BE parameters on **both**
+transports, including injected QoS TID 6. Use `--cam-edca` to set that queue's parameters
 ([CAM EDCA on ath11k](../docs/cam-ocb-transport.md#cam-edca-on-ath11k---cam-edca)). EDCA priority is separate from DCC worker scheduling and from
 airtime admission.
 
@@ -244,7 +262,7 @@ rebuilt from the Ethernet frame (assumed 26-byte QoS header + LLC/SNAP + GN + FC
 and the rate is a configured model value, see
 [CAM over OCB](../docs/cam-ocb-transport.md#estimated-airtime).
 
-For each selected packet, the sender snapshots the manager's current nominal
+For each packet selected for admission, the sender snapshots the manager's current nominal
 legacy bitrate and writes it into [radiotap RATE](https://radiotap.org/fields/Rate.html).
 That packet's rate and airtime estimate remain fixed through admission; a
 concurrent DCC update affects the next selection.
@@ -277,7 +295,7 @@ successful `sendto()`. This closes the reservation without waiting for PHY
 feedback; it does not prove hardware completion or reception.
 
 Failed/partial sends stop the sender and retain the uncertain reservation.
-See [internal CAM admission](../USAGE.md#internal-cam-admission) for pacing and
+See [internal CAM admission](../docs/usage.md#internal-cam-admission) for pacing and
 recovery semantics. The sender needs no external client or feedback service.
 
 ## Optional DCC-MCO extension
@@ -296,7 +314,7 @@ are unchanged. This feature works with either source, any priority and forced
 The second interface also receives SHB. Both interfaces must share a PHY/channel,
 and configured TX power must be readable. The optional EIRP offset accounts for
 antenna gain minus cable loss; zero assumes 0 dBi and no loss. Controllers use
-global CBR. See [DCC_NET](../DCC_NET.md) for encoding, freshness and parser limits.
+global CBR. See [DCC_NET](../docs/dcc-net.md) for encoding, freshness and parser limits.
 
 ## Telemetry and validation
 
@@ -304,7 +322,7 @@ global CBR. See [DCC_NET](../DCC_NET.md) for encoding, freshness and parser limi
 replacement, expiry, invalidation, submission, estimated accounting, errors,
 enqueue frequency and mean timing. `Submitted_Hz` measures successful driver
 enqueues, rather than receptions or PHY completion. See the
-[CAM column definitions](../USAGE.md#cam-telemetry).
+[CAM column definitions](../docs/usage.md#cam-telemetry).
 
 `make test` covers RMC parsing, UPER round trips, frame structure, motion
 thresholds, angle wrap, unavailable data, `N_GenCam`, stationary timing,

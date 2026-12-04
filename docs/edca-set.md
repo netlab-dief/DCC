@@ -7,6 +7,16 @@ of an ath11k OCB vdev **while it runs**, without rebuilding the kernel or the
 driver. It is a standalone tool. Inside DCC the same mechanism is available
 as `--cam-edca` ([CAM EDCA on ath11k](cam-ocb-transport.md#cam-edca-on-ath11k---cam-edca)).
 
+## Target driver prerequisites
+
+These instructions and results refer to the project's patched ath11k OCB driver.
+The patch set and firmware are not included in this repository. OCB support,
+`CONFIG_NL80211_TESTMODE`, the WMI passthrough and optional `ocb_*`/`v2x_diag`
+module parameters are not guaranteed on a stock distribution driver. Record the
+kernel, patch and firmware versions and verify the named parameters exist before
+using diagnostic commands. HTT CBR is a separate feature and does not imply this
+EDCA path is available.
+
 ## How it works
 
 nl80211 only lets userspace set EDCA on AP/P2P-GO interfaces. The installed
@@ -197,6 +207,27 @@ What this establishes (node A's column is the measurement to rely on):
   (`ocb_tx_inflight=1` on both boards). EDCA was reset to the defaults
   afterwards.
 
+## Load-generator reference
+
+`tools/edca/edca_load.py` uses only Python's standard library and requires root.
+It is a standalone saturation diagnostic, not CAM generation or DCC admission.
+Keep DCC stopped for the queue-isolation procedure below.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `ocb` or `monitor` | Required | Ethernet/OCB or monitor injection transport |
+| `--ocb-if <if>` | Required | OCB interface, also supplies the source MAC |
+| `--mon-if <if>` | Unset | Required in monitor mode |
+| `--tid <0-7>` | `0` | Injected monitor QoS TID |
+| `--seconds <s>` | `5` | Nominal send-loop duration |
+| `--size <bytes>` | `200` | Experimental payload size |
+| `--report-every <s>` | `0` | Periodic interface-counter reporting; zero disables |
+
+The report distinguishes offered successful socket sends from interface
+`tx_packets` deltas and includes a short completion drain. Neither is an
+independent reception measurement. The measured monitor path left interface
+counters at zero, so those counters cannot substitute for its sender count.
+
 ## Hardware test procedure
 
 Run on the node with the ath11k OCB interface up (`wlp1s0` below). Steps 1–2
@@ -225,43 +256,46 @@ Expected: `Accepted by the driver`, and in dmesg
 `firmware crashed` / recovery message. If the driver refuses, the error says why:
 `ENETDOWN` = interface down, `EOPNOTSUPP` = no testmode.
 
-### 3. Firmware applies the values, and which AC the CAMs use
+### 3. Firmware applies the values and identifies the broadcast queue
 
-With a huge contention window the mean backoff becomes long enough to see in
-the frame rate: CW 32767 at 10 MHz (13 µs slots) means about 16383 × 13 µs ≈
-210 ms per frame. With `ocb_tx_inflight=1` the radio then cannot keep up
-with 10 CAM/s.
+The measurements above found CW capped at 1023. A previous procedure assumed
+CW 32767 would cause about 210 ms mean backoff and reduce 10 Hz CAMs to 4–5/s;
+that assumption does not hold on this firmware. Use a saturating test source or
+a competing second node so a change in contention parameters is observable.
+At 10 Hz on an idle channel, even CW 1023 can finish before the next CAM.
 
-1. Generate CAMs at a fixed 10 Hz:
+With DCC stopped and the OCB interface prepared:
+
+1. Record a short baseline with the OCB load generator, for example:
    ```bash
-   sudo ./dcc wlp1s0 - --cam-static --cam-force-100ms --cam-tx-ocb wlp1s0
+   sudo python3 tools/edca/edca_load.py ocb --ocb-if wlp1s0 --seconds 5 --size 200
    ```
-2. In another terminal, measure the frames that leave the interface (baseline,
-   expected ≈ 10/s):
+   It sends experimental EtherType `0x88B5` traffic outside DCC's gate. Repeat the
+   same bounded load for each configuration; record sender/interface counters
+   and preferably capture independent reception on a second node. These counts
+   have different meanings. The helper uses blocking sends, so `--seconds`
+   controls the loop duration and does not guarantee a strict stop deadline.
+2. Apply defaults, record a baseline, then slow only BE:
    ```bash
-   S=/sys/class/net/wlp1s0/statistics/tx_packets
-   a=$(cat $S); sleep 10; b=$(cat $S); echo "$(( (b-a)/10 )) frames/s"
+   sudo ./edca-set wlp1s0 --vdev 0 --reset
+   sudo ./edca-set wlp1s0 --vdev 0 --from-defaults --ac be --aifsn 15 --cwmin 1023 --cwmax 1023
    ```
-3. Slow down one AC at a time and measure again:
+3. Repeat with BK, VI and VO, using `--from-defaults` each time. Keep
+   `ocb_tx_inflight=1` on the tested driver; unrestricted inflight load caused the
+   recorded firmware crash. Do not use DCC's periodic `--cam-edca` concurrently.
+4. Return to defaults and repeat the baseline:
    ```bash
-   sudo ./edca-set wlp1s0 --vdev 0 --from-defaults --ac be --aifsn 15 --cwmin 32767 --cwmax 32767
-   # measure; then the same for bk, vi, vo (each with --from-defaults)
    sudo ./edca-set wlp1s0 --vdev 0 --reset
    ```
 
-How to read the results:
+A strong slowdown only when BE changes identifies BE as the broadcast contention
+path under those conditions. No visible difference can mean insufficient offered
+load, firmware behaviour or an unapplied command; an ACK alone does not resolve
+which. A second station loading the channel makes standard-row differences easier
+to distinguish, as the dated two-node experiment shows. Interface counters or
+sender rates are not independent over-air delivery counts, particularly for
+monitor injection. TXOP remains unverified.
 
-* The rate drops to about 4–5/s for exactly **one** AC: the firmware applies the
-  values at runtime, and that AC is the one the CAMs use. BE is expected.
-* No AC changes the rate: the firmware ignores runtime updates on the OCB
-  vdev, **or** it caps CW. Repeat with a second node capturing the CAMs and
-  compare the inter-arrival jitter (±100 ms expected with CW 32767) before
-  concluding.
-* More than one AC changes the rate: report it; that is unexpected.
-
-If a second node is available, the capture there is the more direct
-measurement. Look at the spread of CAM inter-arrival times from this station
-with default and slowed EDCA.
-
-Always finish with `--reset`, or rejoin OCB, so the vdev goes back to the
-mac80211 defaults.
+Always finish with `--reset` or rejoin OCB. This restores driver defaults, not an
+arbitrary configuration that existed before the experiment. After a firmware
+recovery, follow the reload/setup procedure recorded above before trusting data.

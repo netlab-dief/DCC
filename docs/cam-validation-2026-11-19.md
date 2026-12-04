@@ -8,6 +8,11 @@ radio runs, 795 CAM enqueues matched 795 successful driver TX statuses,
 795 estimated-accounting events and a 795-packet increase in wlan0's multicast
 TXQ counter (129 → 924). Tcpdump reported zero kernel drops in every run.
 
+This report records those seven historical runs. The later
+[functional revalidation](revalidation-2026-11-19.md) adds real GPS and geometric
+history checks. For current defects and evidence boundaries see
+[known limitations](known-limitations.md) and [validation](validation.md).
+
 ## Environment and software checks
 
 - `wlan0`: phy0, OCB, 5900 MHz, 10 MHz channel width.

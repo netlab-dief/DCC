@@ -1,49 +1,34 @@
-# DCC — Decentralized Congestion Control
+# DCC: Decentralized Congestion Control
 
-C++17 congestion control for Linux ITS-G5 experiments, with separate DCC_ACC,
-DCC_NET and DCC_CROSS entities and a CAM Facilities adapter. DCC measures Channel Busy
-Ratio (CBR), requests radio power and legacy bitrate settings, and admits packets
-through an internal airtime gate. It includes a CAM generator, optional neighbour
-load exchange (DCC_NET), CSV telemetry and a terminal dashboard.
+DCC is a C++17 research application for congestion-control experiments on one
+Linux ITS-G5 radio/channel. It measures Channel Busy Ratio (CBR), runs a reactive
+or adaptive controller, requests TX power and legacy bitrate settings, and paces
+its integrated Cooperative Awareness Message (CAM) sender using estimated airtime.
+Optional DCC_NET exchanges channel-load information with neighbours.
 
-## Documentation
+The implementation follows an ETSI Release 1 profile with separate Access,
+Cross-layer and Network entities and a CAM Facilities adapter. It is experimental:
+CAMs are unsigned, airtime accounting records kernel enqueue rather than physical
+transmission, and known timing/profile gaps remain. Start with the
+[known limitations](docs/known-limitations.md) when interpreting research results.
 
-| Guide | Contents |
+## Start here
+
+| Your goal | Read |
 | --- | --- |
-| [Usage](docs/usage.md) | Installation, every command-line option, controller settings, telemetry, internal admission and troubleshooting |
-| [CAM](cam/README.md) | Source data, generation rules, frame format, EDCA, estimated airtime and limitations |
-| [DCC_NET](docs/dcc-net.md) | Neighbour reception, global CBR, DCC-MCO encoding, radio requirements and validation |
-| [Standards profile](docs/standards.md) | Fixed ETSI versions, requirement mapping and explicit project policies |
-| [Architecture](docs/architecture.md) | Modules, ownership, threads, timing, admission and failure handling |
-| [HTT CBR backend](docs/cbr-htt.md) | Optional ath11k HTT CCA (type 19) CBR source: configuration, counter semantics, limits and differences from the survey backend |
-| [edca-set](docs/edca-set.md) | Standalone tool: change the EDCA parameters of an ath11k OCB vdev at runtime through the testmode WMI passthrough, and its hardware test procedure |
-| [Field validation](docs/field-validation.md) | Real GPS, two-node DCC_NET, packet capture and acceptance checks |
-| [Radio validation](docs/radio-validation.md) | Completed hardware checks, CAM capture results and remaining limits |
-
-## Repository layout
-
-| Directory | Contents |
-| --- | --- |
-| `src/app/` | Executable entry point |
-| `src/dcc/` | Access/Cross entities, Facilities adapter, contracts and shared airtime gate |
-| `src/radio/` | CBR acquisition and radio configuration |
-| `src/net/` | DCC_NET entity, neighbour state and monitor receiver |
-| `src/common/` | Shared logging, utilities and data definitions |
-| `cam/` | Existing CAM implementation, ASN.1 sources, schemas and guide; preserved in place |
-| `tools/` | Python dashboard and synthetic CBR generator |
-| `tests/` | C++ and Python test sources |
-| `docs/` | Usage, architecture, standards, field procedures and validation reports |
-| `build/` | Generated objects, dependencies, test binaries and compatibility headers |
-
-The main executable remains `./dcc`. Commands below run from the repository
-root; telemetry and synthetic input paths still use the working directory.
-Root-level documentation forwarding pages preserve earlier links.
+| Install and run your first experiment | [Usage guide](docs/usage.md) |
+| Choose a reading path or find a topic | [Documentation index](docs/README.md) |
+| Understand modules, threads and data flow | [Architecture](docs/architecture.md) |
+| Understand implementation choices or modify the software | [Developer guide](docs/development.md) |
+| Understand CAM construction, generation and accounting | [CAM guide](cam/README.md) |
+| Select Ethernet/OCB instead of monitor injection | [CAM transports](docs/cam-ocb-transport.md) |
+| Use ath11k firmware counters or tune contention | [HTT CBR](docs/cbr-htt.md), [EDCA tool](docs/edca-set.md) |
+| Use neighbour load in the controller | [DCC_NET](docs/dcc-net.md) |
+| Plan or assess measurements | [Validation guide](docs/validation.md), [standards profile](docs/standards.md) |
 
 ## Build
 
-The full application requires Linux, a C++17 compiler, GNU Make, pkg-config,
-OpenSSL and libnl development libraries. Python 3 runs the dashboard, synthetic
-CBR generator and Python tests. On Debian/Ubuntu:
+The full application requires Linux. On Debian/Ubuntu, from the repository root:
 
 ```bash
 sudo apt update
@@ -51,166 +36,109 @@ sudo apt install build-essential pkg-config libssl-dev libnl-3-dev libnl-genl-3-
 make
 ```
 
-The executable is `./dcc`. All ASN.1 sources are bundled; a separate ETSI stack
-checkout is unnecessary. Use `make clean` followed by `make` for a clean rebuild.
-Some hardware-independent tests also run on macOS; the full application and raw
-radio operations require Linux.
+This produces `./dcc`; the ASN.1 codec is bundled. Python tools use the standard
+library. A portable subset of the tests also runs on macOS.
 
-## Run
+## First run
 
-First identify the interfaces:
+Inspect the radio before selecting interface names:
 
 ```bash
 iw dev
+ip -brief link
 ```
 
-Command syntax:
+DCC expects an already configured radio. It does not create interfaces, set their
+type or join a channel. Follow [radio preparation](docs/usage.md#radio-preparation)
+first. All names below are examples; `wlan0` is an OCB interface and `wlan2` a
+monitor on the same PHY/channel.
 
 ```text
-sudo ./dcc <network_interface> <radiotap_interface> [options]
+sudo ./dcc <measurement_interface> <monitor_interface|-> [options]
 ```
 
-| Argument | Role |
+| Configuration | Command |
 | --- | --- |
-| `network_interface`, e.g. `wlan0` | CBR measurement (survey or HTT backend), TX power and legacy bitrate configuration (with `--cam-tx-ocb`, power/bitrate go to the OCB interface instead) |
-| `radiotap_interface`, e.g. `wlan2`, or `-` | CAM injection and optional DCC_NET reception; `-` when no monitor is needed (`--cam-tx-ocb` without `--dcc-net`) |
+| Reactive control, no CAMs | `sudo ./dcc wlan0 -` |
+| Adaptive control, no CAMs | `sudo ./dcc wlan0 - --limeric` |
+| Static CAMs through monitor injection | `sudo ./dcc wlan0 wlan2 --cam-static` |
+| Static CAMs through OCB Ethernet | `sudo ./dcc wlan0 - --cam-static --cam-tx-ocb wlan0` |
+| GPS CAMs with adaptive control | `sudo ./dcc wlan0 wlan2 --limeric --cam-gps /dev/ttyACM0` |
+| OCB CAMs and neighbour exchange | `sudo ./dcc wlan0 wlan2 --cam-static --cam-tx-ocb wlan0 --dcc-net` |
 
-CAM frames have two transports. By default they are injected on the monitor via
-radiotap, as before. `--cam-tx-ocb <if>` sends them instead as Ethernet frames
-(EtherType 0x8947) on an OCB interface:
+The first argument selects measurement. Power/bitrate also target it unless
+`--cam-tx-ocb <if>` selects another OCB TX interface. The second argument is used
+for monitor TX and/or NET reception; use `-` when neither is needed. Distinct
+virtual interfaces on the same PHY/channel are expected in the monitor setup.
+The [complete option reference](docs/usage.md#command-line-reference) lists
+constraints and defaults.
 
-```bash
-sudo ./dcc wlan0 wlan2 --cam-static                     # monitor + radiotap (default)
-sudo ./dcc wlan0 - --cam-static --cam-tx-ocb wlan0      # OCB Ethernet, no monitor
-sudo ./dcc wlan0 wlan2 --dcc-net --cam-static --cam-tx-ocb wlan0
-```
+Reactive control, survey measurement, no CAM generation and no NET are the
+defaults. `--limeric` is the historical CLI name for adaptive control. A static
+source normally generates at 1 Hz; `--cam-force-100ms` requests nominal 10 Hz
+generation. Admission can reduce the enqueue rate in either case.
 
-See [CAM over OCB](docs/cam-ocb-transport.md) for validation, bitrate, priority,
-airtime assumptions and the hardware checks still pending.
+Press Ctrl+C or send SIGTERM to stop. Normal shutdown leaves the last power and
+bitrate configured; [restore your baseline](docs/usage.md#opt-in-radio-hardware-check)
+after the experiment.
 
-Power and bitrate target the first interface. OCB uses the multicast-rate command;
-other modes use a 5 GHz legacy mask. The second argument is only for radiotap I/O.
-Without CAM/NET, `sudo ./dcc wlan0 wlan0` is sufficient. With CAM/NET, `wlan2`
-must be a monitor on the controlled PHY, not an unrelated managed radio.
-See [interface setup and hardware checks](docs/usage.md).
-
-The validated setup uses `wlan0` in OCB mode and `wlan2` as its monitor on
-phy0, at 5900 MHz / 10 MHz. `wlan1` on that host is a separate managed radio.
-Names and channel settings on another host must be checked with `iw dev`.
-
-Configure the radio and channel before starting DCC. CAM and DCC_NET require a
-monitor interface supporting radiotap injection/reception. The measured channel
-must correspond to the controlled transmitter; DCC_NET additionally checks that
-both interfaces share a PHY. DCC does not configure monitor mode, channel or
-channel width. Radio operations normally require administrator privileges and
-compatible driver support.
-
-```bash
-# Reactive control, without CAM generation (default)
-sudo ./dcc wlan0 wlan2
-
-# Adaptive delta controller, selected by the historical --limeric flag
-sudo ./dcc wlan0 wlan2 --limeric
-
-# CAMs from a stationary sample position or a GPS serial device
-sudo ./dcc wlan0 wlan2 --cam-static
-sudo ./dcc wlan0 wlan2 --limeric --cam-gps /dev/ttyACM0
-
-# Nominal 100 ms CAM generation, including while stationary
-sudo ./dcc wlan0 wlan2 --cam-static --cam-force-100ms
-
-# Neighbour load exchange with integrated CAM transmission
-sudo ./dcc wlan0 wlan2 --dcc-net --cam-static
-
-# CBR from ath11k HTT CCA 100 ms windows instead of the nl80211 survey (default)
-sudo ./dcc wlan0 wlan2 --cbr-source htt --cbr-verbose
-```
-
-Both interface arguments are always required. CAM generation is disabled until
-one source is selected. `--cam-static` and `--cam-gps` are mutually exclusive.
-See the [complete option reference](docs/usage.md#command-line-reference) for defaults,
-validation and additional settings. Press Ctrl+C or send SIGTERM to stop.
-
-## Generation, admission and transmission
-
-Normal CAM generation checks motion and timing conditions every nominal 10 ms.
-A stationary source produces one CAM per second; motion can increase generation
-to 10 Hz, subject to the DCC generation lower bound. `--cam-force-100ms` selects
-nominal 10 Hz generation. Source validity and packet admission still apply, so
-actual driver enqueue frequency can be lower. Only the newest pending CAM is
-retained; delayed generation does not cause a catch-up burst.
-
-The sender injects frames directly through the second interface, with no
-external driver bridge. It estimates airtime from the complete MAC frame and
-selected legacy bitrate, writes that bitrate into radiotap RATE, and accounts
-the estimate after a successful `sendto()`. This records driver enqueue, rather
-than PHY completion or delivery. The airtime model uses 10 MHz OFDM timings;
-[the CAM guide](cam/README.md#estimated-airtime) explains its assumptions.
-
-Reactive control uses five states with asymmetric transition persistence.
-Adaptive control updates a delta airtime budget on consecutive CBR samples.
-The [usage guide](docs/usage.md#controllers) documents thresholds, requested radio
-settings and gate timing. With `--dcc-net`, both controllers use global CBR;
-the main console monitor continues to show local CBR.
-
-## Monitoring
-
-Telemetry is written in the working directory:
-
-| File | Availability | Write policy |
-| --- | --- | --- |
-| `dcc_telemetry_log.csv` | Controller | Append |
-| `cam_telemetry_estimated_log.csv` | CAM enabled | Append, with per-session counters |
-| `dcc_net_telemetry_log.csv` | DCC_NET enabled | Recreated at NET startup |
+## Observe a run
 
 In another terminal on the same host:
 
 ```bash
 python3 tools/dashboard.py
-python3 tools/dashboard.py --log-dir /path/to/logs
 ```
 
-The dashboard requires Python's standard `curses` module and a terminal of at
-least 72 columns by 24 rows. Press `q`, Escape or Ctrl+C to close it; DCC continues
-running. See [telemetry](docs/usage.md#telemetry) for column definitions and freshness.
+| File in the process working directory | Contents | Write policy |
+| --- | --- | --- |
+| `dcc_telemetry_log.csv` | Controller input, mode, requested radio settings | Append |
+| `cam_telemetry_estimated_log.csv` | CAM lifecycle and estimated accounting | Append; session counters restart |
+| `dcc_net_telemetry_log.csv` | Local/remote/global load and neighbours | Recreated at NET startup |
 
-The integrated CAM generator calls the internal airtime gate directly. Admission
-and estimated-airtime accounting run inside the DCC process; no external client
-or local UDP service is used.
+`Submitted` means a complete successful `sendto()`. `Estimated_Accounted` means
+the gate charged an airtime estimate. Neither is a hardware delivery counter.
+See [telemetry](docs/usage.md#telemetry) for every column and timing definition.
 
-## Synthetic CBR and tests
+## Synthetic input and tests
 
-In one terminal, write synthetic fractional CBR values:
+Run these in separate terminals from the same directory:
 
 ```bash
 python3 tools/cbr_generator.py --output fake_cbr_value
+sudo ./dcc wlan0 - --fake-cbr
 ```
 
-From the same working directory, start reactive control in another terminal:
-
-```bash
-sudo ./dcc wlan0 wlan2 --fake-cbr
-```
-
-The generator defaults to `cbr`, so the explicit output filename matters.
-`--fake-cbr` replaces the CBR source only: radio configuration and enabled CAM
-transmissions still use real interfaces. It cannot be combined with `--limeric`.
+Synthetic input is reactive-only and replaces measurement values. Radio
+configuration and enabled transmissions still operate on real hardware. Stop
+the generator and remove `fake_cbr_value` to remove its last persistent value.
 
 ```bash
 make test
 ```
 
-Tests cover controllers, sampling, the shared gate, CAM encoding/generation,
-DCC_NET, architecture integration, manager lifecycle with a simulated radio, the dashboard and Python utilities. They require no radio. CLI tests skip when the application binary is
-absent. GitHub Actions builds and tests on Ubuntu. Hardware behaviour still
-requires validation with the intended Linux driver and radio.
+Tests exercise algorithms, integration, CAM encoding, acquisition, tools and
+failure handling without a radio. CLI tests skip if `./dcc` is absent; Linux adds
+radio-backend tests. See [validation](docs/validation.md) for what these checks
+establish and what needs independent RF measurements.
 
-The [2026-11-19 CAM validation](docs/cam-validation-2026-11-19.md) recorded
-795 CAMs with matching successful driver TX statuses across seven radio runs.
-Same-PHY capture does not establish reception by a second station. Follow the
-[field procedure](docs/field-validation.md) to validate GPS input and neighbour
-exchange with an independent node.
+## Repository map
 
-## Authors
+| Path | Purpose |
+| --- | --- |
+| `src/app/` | CLI, startup validation, monitoring and shutdown |
+| `src/dcc/` | ACC/CROSS, controller algorithms, contracts, Facilities adapter and shared gate |
+| `src/radio/` | Linux measurement, power/rate control, topology and EDCA backends |
+| `src/net/` | NET aggregation, GN parsing and monitor receiver |
+| `src/common/` | Logging, time conversion, frame/data types and legacy utilities |
+| `cam/` | CAM producer/sender, codec, schemas and algorithm helpers |
+| `tools/` | Dashboard, synthetic CBR generator and standalone EDCA tools |
+| `tests/` | Portable tests, Linux backend tests and opt-in hardware diagnostic |
+| `docs/` | Current guides and dated evidence reports |
+| `build/` | Generated objects, headers and tests; also historical local evidence, if present |
 
-netlab-dief team.
+`make clean` removes all of `build/`, including any locally retained evidence.
+The root pages `USAGE.md`, `GUIDA_USO.md`, `DCC_NET.md` and `CODEBASE_ANALYSIS.md`
+remain forwarding links for older references.
+
+Authors: netlab-dief team.

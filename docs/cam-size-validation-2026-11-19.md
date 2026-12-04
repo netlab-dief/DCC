@@ -1,23 +1,34 @@
-# Verifica dimensioni CAM — 19 novembre 2026
+# CAM size validation — 2026-11-19
 
-Questo rapporto descrive le catture precedenti all'introduzione del selettore
-geometrico. Per il comportamento successivo e i limiti di conformità aggiornati,
-vedere [PathHistory](path-history.md).
+[Documentation](README.md) · [Validation overview](validation.md) · [Path history](path-history.md)
 
-Eseguite 12 configurazioni in 17 sessioni radio: 430 record di TX status CAM, altrettante copie di iniezione. Nessun errore di decodifica tshark, discrepanza nelle lunghezze GeoNetworking, flag TX failure o kernel drop nelle catture. Questi risultati verificano costruzione e invio al driver; non dimostrano la ricezione su una radio indipendente.
+Historical report: these captures predate geometric path-history selection.
+For the subsequent implementation and its conformance boundary, see
+[PathHistory](path-history.md). Counts and findings below describe these runs.
 
-## Ambiente e metodo
+Twelve configurations were exercised in 17 radio sessions: 430 CAM TX-status
+records and the same number of injection copies. Captures had no tshark decoding
+errors, GN length mismatches, TX-failure flags or kernel drops. These results
+check construction and driver submission, not reception on an independent radio.
 
-- wlan0: OCB, 5900 MHz, canale da 10 MHz; wlan2: monitor sullo stesso phy1. wlan1 non modificata.
-- `make test`: superati nove eseguibili C++ e 13 test Python. `make -j2 all`: build aggiornata.
-- Ogni sessione ha una finestra di prova nominale di 5 secondi, oltre ad avvio e arresto. Il worker può completare un ciclo durante lo shutdown.
-- GPS simulato con frasi GPRMC checksummed su pseudo-terminale, circa 10 aggiornamenti/s. Nessuna verifica di un ricevitore GPS fisico.
-- Catture con tcpdump, analisi tshark e controllo binario delle lunghezze GN/BTP. I byte CAM nella tabella escludono radiotap, MAC, LLC/SNAP, GN e BTP.
-- Per le configurazioni ripetute la tabella usa la seconda misura. Gli intervalli sono mediane tra TX status, non garanzie di frequenza continua.
+## Environment and method
 
-## Misure
+- `wlan0`: OCB, 5900 MHz / 10 MHz; `wlan2`: monitor on the same phy1.
+  `wlan1` was unchanged. PHY indices are specific to this run.
+- `make test`: nine C++ executables and 13 Python tests passed;
+  `make -j2 all` produced an updated build.
+- Each session had a nominal five-second measurement window plus startup/stop.
+  A worker could complete a cycle during shutdown.
+- Simulated GPS used checksummed GPRMC sentences on a pseudo-terminal at about
+  10 updates/s. No physical GPS receiver was checked in these sessions.
+- tcpdump captured frames; tshark and binary checks validated GN/BTP lengths.
+  CAM byte counts exclude radiotap, MAC, LLC/SNAP, GN and BTP.
+- Repeated configurations use the second measurement in the table. Intervals
+  are medians between TX statuses, not guaranteed sustained frequencies.
 
-| Configurazione | TX status CAM | Byte CAM | Intervallo mediano, ms | Punti di cronologia osservati |
+## Measurements
+
+| Configuration | CAM TX statuses | CAM bytes | Median interval, ms | Observed history points |
 | --- | ---: | --- | ---: | --- |
 | reactive-static | 6 | 43 | 1008.27 | 0 |
 | reactive-forced | 58 | 41, 43 | 100.68 | 0 |
@@ -32,35 +43,66 @@ Eseguite 12 configurazioni in 17 sessioni radio: 430 record di TX status CAM, al
 | gps-clock-offset | 0 | — | — | — |
 | gps-dropout | 3 | 43 | 986.1 | 0 |
 
-I casi `*-forced` e i due casi NET usano `--cam-force-100ms`. Gli altri casi GPS usano la generazione normale. `gps-jitter` varia la latitudine di meno di 15 cm, con velocità dichiarata zero: non attiva la soglia di movimento di 4 m, ma alimenta la cronologia. `gps-moving` simula circa 22 m/s; `gps-no-fix` fornisce stato V; `gps-clock-offset` fornisce UTC avanti di 10 s; `gps-dropout` interrompe i dati dopo circa 1 s.
+The forced and two NET cases use `--cam-force-100ms`. Other GPS cases use normal
+generation. `gps-jitter` changes latitude by less than 15 cm with declared speed
+zero: it does not cross the 4 m motion threshold, but populated the old history.
+`gps-moving` simulates about 22 m/s; `gps-no-fix` sends status V;
+`gps-clock-offset` sends UTC 10 s ahead; `gps-dropout` stops input after about 1 s.
 
-## Interpretazione delle dimensioni
+## Interpreting sizes
 
-Il CAM base prodotto da questa implementazione occupa 41 byte. Con il contenitore Low Frequency e cronologia vuota occupa 43 byte. In modalità forzata, il contenitore appare al primo CAM e al primo CAM generato almeno 500 ms dopo la precedente inclusione: si alternano quindi CAM corti e lunghi. Alla frequenza ordinaria da fermo di circa 1 Hz, ogni CAM include LF.
+This implementation's base CAM occupied 41 bytes, or 43 with the low-frequency
+container and empty history. Forced generation included LF initially and at the
+first generation at least 500 ms after its previous inclusion, producing shorter
+and longer CAMs. At normal stationary frequency, about 1 Hz, every CAM had LF.
 
-Con coordinate GPS oscillanti, anche da fermo, la cronologia cresce fino al limite locale di 23 punti. Nel caso simulato sono stati osservati 43, 129, 216 e 241 byte. I valori dipendono dai dati e dai campi presenti; non sono dimensioni universali del protocollo. DCC_NET modifica quattro byte riservati dello SHB senza allungare il CAM.
+Before geometric selection, coordinate jitter could grow history to the local
+23-point limit, with observed sizes 43, 129, 216 and 241 bytes. These are
+input-dependent measurements, not universal CAM sizes. NET patches four SHB
+bytes without increasing CAM length.
 
-La colonna Length di Wireshark comprende anche radiotap e gli altri protocolli. Nel percorso locale osservato la copia di iniezione ha radiotap da 9 byte e il TX status da 13 byte: lo stesso CAM da 43 byte appare rispettivamente come frame da 130 e 134 byte. Sono due record locali dello stesso invio, non due CAM diversi. In catture su altre radio possono cambiare metadati e presenza FCS.
+Wireshark Length includes radiotap and other layers. In this local capture,
+injection radiotap was 9 bytes and TX-status radiotap 13 bytes: the same 43-byte
+CAM appeared as 130- and 134-byte records. These are two local records of one
+submission. Other radios can report different metadata/FCS layouts.
 
-## Confronto con lo standard e limiti
+## Standards interpretation and limits at the time
 
-Riferimento del progetto: [ETSI EN 302 637-2 V1.4.1](https://www.etsi.org/deliver/etsi_en/302600_302699/30263702/01.04.01_60/en_30263702v010401p.pdf). Il §6.1.3 stabilisce la presenza periodica del contenitore LF; §7.6.2 e allegato A definiscono ASN.1 con codifica UPER e campi opzionali. La dimensione variabile osservata è coerente con questo formato.
+The project reference was EN 302 637-2 V1.4.1: §6.1.3 describes periodic LF
+inclusion; §7.6.2 and Annex A define UPER ASN.1 with optional fields. The variable
+sizes are consistent with that format. Section B.38 permits up to 23 history
+points and references SAE J2735 selection. At the time of these captures, the
+project retained previous fixes without that geometric selection/compression.
+Successful decoding therefore did not establish history conformance. The later
+[path-history guide](path-history.md) describes the replacement algorithm.
+Forced generation is experimental and does not validate normal ETSI timing.
 
-Il §B.38 ammette fino a 23 punti PathHistory e richiama SAE J2735 per generarli. Il progetto conserva i fix precedenti ma non implementa quella selezione/compressione, come già dichiarato in cam/README.md. La corretta decodifica non dimostra quindi conformità completa della cronologia. Anche `--cam-force-100ms` è una modalità sperimentale, non una verifica della politica ordinaria di generazione ETSI. Non è stata eseguita una certificazione dell’intero stack.
+During the first static reactive run, CBR temporarily became invalid (`-1%`):
+three CAMs expired and the maximum TX-status gap was about 4.33 s. The repeat
+produced six CAMs with a median around 1.008 s. The second forced adaptive run
+also sent fewer CAMs during unavailable CBR. These runs did not diagnose the
+invalid survey readings; the effect was independent of GPS and payload size.
 
-Durante la prima sessione reattiva statica il CBR è diventato temporaneamente non valido (`-1%`): tre CAM sono scaduti e il divario massimo tra TX status è stato circa 4,33 s. La ripetizione ha prodotto sei CAM con mediana circa 1,008 s. Anche la seconda prova adattiva forzata ha inviato meno CAM per indisponibilità temporanea del CBR. È una limitazione osservata dell’ammissione con survey reali, indipendente dal GPS e dalle dimensioni CAM; la causa delle letture survey non valide non è stata diagnosticata da queste prove.
+GPS cases showed about 1 Hz with a valid stationary fix, no generation for status
+V or out-of-tolerance UTC, and cessation after source expiry when input stopped.
+The ±2 s UTC tolerance and 2 s source validity are project policies.
 
-I test GPS confermano: un fix valido e fermo consente circa 1 Hz; stato V o orario fuori tolleranza impediscono la generazione; interrompendo gli aggiornamenti gli invii cessano dopo la scadenza della sorgente. La tolleranza UTC di ±2 s e la validità di 2 s sono politiche di questo progetto.
+In the first four fast captures, tcpdump left one or two submissions buffered at
+exit without kernel drops. Repeating with `--immediate-mode` and a one-second
+drain gave matching injection, TX-status and Submitted counts in all five repeats.
 
-Nelle prime quattro catture veloci tcpdump ha lasciato da uno a due invii nel buffer alla chiusura, senza kernel drop. Sono state ripetute con `--immediate-mode` e un secondo di drenaggio: conteggi di iniezione, TX status e Submitted sono uguali in tutte le cinque ripetizioni.
+## Local evidence and cleanup
 
-## Evidenze locali
-
-Directory ignorate da Git, conservate senza modificare il codice di produzione:
+Ignored artifact directories:
 
 ```text
 build/cam-size-validation-20261119-160251/
 build/cam-size-validation-20261119-160435/
 ```
 
-Ogni scenario contiene capture.pcap, decoded.tsv, dcc.log, tcpdump.log e CSV di telemetria. Le directory contengono results.json e lo script di riproduzione; la prima include software-tests.log. Lo script richiede privilegi per socket/catture e modifica potenza e bitrate tramite DCC: va adattato prima di usarlo su un altro host. A fine prova la potenza originale di 23 dBm è stata ripristinata, insieme al multicast rate nominale 6. Nessun processo di prova resta attivo. I percorsi sotto build vengono rimossi da `make clean`.
+Each scenario contains `capture.pcap`, `decoded.tsv`, `dcc.log`, `tcpdump.log`
+and telemetry CSVs. Directories also contain `results.json` and a reproduction
+script; the first has `software-tests.log`. Scripts require privileges and alter
+power/rate through DCC; adapt them before use on another host. Original power
+23 dBm and nominal multicast rate 6 were restored; no test process remained.
+`make clean` removes these local artifacts.

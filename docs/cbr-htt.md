@@ -47,7 +47,7 @@ replaces the radio CBR. Otherwise the selected backend is used.
 
 ## Debugfs path detection
 
-The first positional argument (the dissemination interface) is resolved as:
+The first positional argument (the measurement interface) is resolved as:
 
 1. `/sys/class/net/<if>/phy80211/name` gives the PHY (e.g. `phy0`).
 2. `/sys/class/net/<if>/device` gives the PCI device (e.g. `0000:01:00.0`). It must be the
@@ -201,9 +201,12 @@ comment alone. It compares each 100 ms history with the previous snapshot:
 | No overlap | Gap longer than the history, or reset | Newest accepted only if the order was already confirmed (or `num_records = 1`); otherwise re-prime |
 
 The single retry for a duplicate covers the case where the request falls just
-before a firmware window boundary. Request period and firmware windows are not
-phase-locked, so a duplicate or a lost window can still occur occasionally; both
-produce an invalid sample for that slot, never a reused one. The method cannot
+before a firmware window boundary. Request period and firmware windows are not phase-locked, so duplicates and
+lost windows can occur. Duplicates produce no usable sample. A jump by multiple
+windows can still return a numerically valid newest record: the lost count is
+logged but does not invalidate controller continuity. Likewise, an unverified
+nonoverlapping history can be accepted after ordering was confirmed. This is
+an open defect (F02), not a guarantee of consecutive radio measurements. The method cannot
 distinguish two genuinely identical consecutive histories (identical 8-counter
 records across the whole overlap) from a firmware that stopped updating. Both are
 treated as a duplicate, which is the safe interpretation.
@@ -224,6 +227,20 @@ denied, `EAGAIN` (another process holds `htt_stats` open), `ETIMEDOUT`, `ENETDOW
 parse/validation failures, channel mismatch, duplicate, priming. The survey
 backend's existing verbose output is unchanged and is now reachable through
 `--cbr-verbose`.
+
+## Control timing limitations
+
+The worker pipeline is asynchronous, but `DccRadio::read_cbr()` returns only a
+float. The sampler attaches its current callback timestamp/UTC slot to a result
+from an earlier firmware request. Result completion age is not radio-window age;
+the 150 ms deadline does not prove a fresh UTC-aligned firmware measurement.
+Lost-window/ordering metadata is not carried into the controller. History reset
+also retains `order_confirmed_`. These are open audit findings F01/F02/F09; see
+[known limitations](known-limitations.md). Backend selection does not correct them.
+
+Use the backend for experiments with these limits explicitly recorded. An
+accurate timing evaluation needs a structured measurement/window contract and
+propagated discontinuities, as well as firmware/RF validation.
 
 ## Limitations
 
@@ -264,6 +281,9 @@ diff /tmp/htt_a.txt /tmp/htt_b.txt   # the 100 ms block must shift by about one 
    `--cbr-source htt --cbr-verbose` under the same channel load. The CBR values
    should agree within the different window alignment.
 3. **Own TX in `rx_clear`:** on a quiet channel, transmit at a known duty cycle
-   (for example `--cam-static --cam-force-100ms` with a high synthetic load).
-   Compare the change in `rx_clear` with `tx_frame` in the verbose output. If
+   (for example `--cam-static --cam-force-100ms`; a higher duty-cycle source may
+   be needed to distinguish the effect above measurement noise).
+   Compare the change in `rx_clear` with `tx_frame` in the verbose output.
+   Use real HTT measurements during this comparison: do not enable `--fake-cbr`,
+   which bypasses backend reads while the file is usable. If
    `rx_clear` rises by about `tx_frame`, own transmissions are included.

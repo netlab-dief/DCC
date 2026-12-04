@@ -1,41 +1,42 @@
-# Riesame funzionale e degli standard — 19 novembre 2026
+# Functional and standards revalidation — 2026-11-19
 
-Il sistema supera le prove funzionali eseguite; **non è dimostrata la conformità
-completa agli standard ETSI**. La firma dei CAM manca, alcune opzioni sono
-sperimentali e le misure radio non sostituiscono un collaudo RF indipendente.
+[Documentation](README.md) · [Validation overview](validation.md) · [Standards](standards.md)
 
-## Prove ripetute
+Historical evidence: the functional checks below passed, but complete ETSI
+conformity was not established. CAM signing was absent, some switches were
+experimental and local radio records did not replace independent RF testing.
+Later findings are recorded in the [2026-12-04 audit](audit-standard-2026-12-04.md).
 
-- `make -j2 all test`: build aggiornata, 10 eseguibili C++ e 13 test Python
-  superati. L'ultima esecuzione include i nuovi test casuali della geometria.
-- Storico: aggiunti 16 percorsi deterministici casuali, 400 osservazioni ciascuno.
-  A ogni aggiornamento si confrontano i segmenti emessi con tutti i campioni
-  originali rappresentati, usando un calcolo planare indipendente e un margine
-  per la quantizzazione delle coordinate. Superati anche i casi già presenti:
-  rettilineo, cerchio, inversione, rumore da fermo, limiti, gap, dateline e polo.
-- Lo stesso eseguibile geometrico è passato con AddressSanitizer e UBSan, senza
-  segnalazioni. Questa strumentazione riguarda lo storico, non tutto lo stack.
-- Hardware: superate 15 combinazioni di 10/15/20 dBm e bitrate nominali
-  6/9/12/18/24, con ACK e readback della potenza. Bitrate 999 rifiutato.
-- Eseguite 23 sessioni radio: 20 configurazioni della matrice, una sequenza
-  congestione/recupero e due sessioni con il GPS u-blox reale su `/dev/ttyACM0`.
-- Contati 765 invii: `Submitted`, `Estimated_Accounted`, copie di iniezione e
-  TX status coincidono in ogni sessione. Nessun flag TX failure, errore tshark,
-  discordanza delle lunghezze GN/BTP o kernel drop nelle catture.
-- La radio è wlan0 in OCB a 5900 MHz / 10 MHz; wlan2 è il monitor sullo stesso
-  phy1. wlan1 non è stata riconfigurata. Potenza originale 23 dBm e rate
-  multicast nominale 6 ripristinati; impostazioni seriali GPS ripristinate.
+## Repeated checks
 
-## Misure per configurazione
+- `make -j2 all test`: updated build, 10 C++ executables and 13 Python tests
+  passed, including the new randomized geometry tests.
+- History: 16 deterministic random paths of 400 observations each. Every update
+  compared emitted segments with represented original samples using an
+  independent planar calculation and a coordinate-quantization margin.
+  Existing straight, circle, reversal, stationary-noise, limits, gap,
+  dateline and polar cases also passed.
+- The geometry executable passed AddressSanitizer and UBSan without reports.
+  This instrumentation covered history, not the entire stack.
+- Hardware: 15 combinations of 10/15/20 dBm and nominal rates 6/9/12/18/24 passed
+  ACK/power-readback checks. Rate 999 was rejected.
+- 23 radio sessions: 20 matrix configurations, congestion/recovery, and two
+  sessions with a real u-blox GPS on `/dev/ttyACM0`.
+- 765 submissions: Submitted, Estimated_Accounted, injection copies and TX
+  statuses matched in every session. No TX-failure flags, tshark errors,
+  GN/BTP length mismatches or capture kernel drops.
+- `wlan0`: OCB, 5900 MHz / 10 MHz; `wlan2`: monitor on the same phy1.
+  `wlan1` was unchanged. Power 23 dBm, nominal multicast rate 6 and GPS serial
+  settings were restored. PHY indices are run-local.
 
-Ogni sessione di matrice dura nominalmente 5 s, oltre ad avvio/arresto; le due
-sessioni GPS reali durano nominalmente 10 s. I conteggi includono eventuali
-ultimi invii durante l'arresto del worker. Le dimensioni sono del solo CAM.
-Gli intervalli sono mediane tra TX status, non tempi PHY misurati.
+## Measurements by configuration
 
-| Configurazione | CAM / TX status | Byte CAM | Mediana intervallo, ms | Punti PathHistory |
+Matrix sessions lasted nominally 5 s plus startup/stop; real-GPS sessions lasted
+nominally 10 s. Counts include any final worker submissions during stop. Sizes
+are CAM payload bytes; intervals are TX-status medians, not measured PHY timing.
+
+| Configuration | CAMs / TX statuses | CAM bytes | Median interval, ms | PathHistory points |
 | --- | ---: | --- | ---: | --- |
-
 | reactive-static | 6 | 43 | 1007.77 | 0 |
 | reactive-forced | 45 | 41, 43 | 100.66 | 0 |
 | adaptive-static | 6 | 43 | 1008.65 | 0 |
@@ -60,115 +61,97 @@ Gli intervalli sono mediane tra TX status, non tempi PHY misurati.
 | real-gps-reactive | 11 | 43, 52 | 1006.82 | 0, 1 |
 | real-gps-adaptive-net | 10 | 43, 52 | 1006.94 | 0, 1 |
 
-I casi `*-forced`, i casi statici `reactive-net`/`adaptive-net`,
-`gps-forced-jitter`, `net-eirp-offset` e `priority-7` usano generazione forzata a
-100 ms. Gli altri casi GPS usano la politica normale. Il caso `priority-7` è
-volutamente sperimentale; non verifica la mappatura TC2/UP3 del profilo ordinario.
 
-## Risultati specifici
+Forced cases, static `reactive-net`/`adaptive-net`, `gps-forced-jitter`,
+`net-eirp-offset` and `priority-7` used nominal 100 ms generation. Other GPS cases
+used normal policy. `priority-7` deliberately overrides the ordinary TC2/UP3
+mapping and does not validate that standard mapping.
 
-Il GPS reale ha fornito GPRMC/GNRMC con stato A e checksum validi. È stato
-utilizzato sequenzialmente, dopo verifica che nessun altro processo lo avesse
-aperto. Le due sessioni hanno trasmesso 11 e 10 CAM, con mediane di 1006,82 e
-1006,94 ms. È quindi confermato il funzionamento anche da fermo con il ricevitore
-fisico, nelle condizioni di questa prova. La cronologia reale ha contenuto zero
-o un punto, coerentemente con piccole variazioni delle coordinate.
+## Specific observations
 
-I casi simulati senza fix o con UTC avanti di 10 s hanno trasmesso zero CAM,
-come previsto dalla validazione della sorgente. Interrompendo i dati dopo circa
-1 s, la trasmissione si è arrestata dopo la scadenza di freschezza. Il jitter
-sub-metrico non ha riempito la cronologia. Nel test in curva i contenitori LF
-hanno incluso fino a quattro punti; le proprietà di errore e i limiti sono
-verificati separatamente dai test geometrici.
+The real GPS supplied checksummed status-A GPRMC/GNRMC. It was used sequentially
+after verifying no competing process had the port open. The two sessions sent
+11 and 10 CAMs, with medians 1006.82 and 1006.94 ms. This demonstrated stationary
+operation with the physical receiver under these conditions. History contained
+zero or one point, consistent with small position changes.
 
-La sequenza con CBR sintetico è stata 0% per 3 s, 35% per 3 s, 45% per 3 s,
-55% per 3 s, 80% per 6 s e 0% per 24 s. Radio e invii erano reali; non è stata
-creata congestione RF. La telemetria ha mostrato:
+Simulated no-fix and UTC-plus-10-s cases sent no CAMs. Stopping data after about
+1 s stopped transmission after freshness expired. Sub-metre jitter did not fill
+history; the turning case included up to four LF history points. Geometric error
+and limits were checked separately by the geometry tests.
 
-```text
-UNKNOWN → RELAXED → ACTIVE_1 → ACTIVE_2 → ACTIVE_3 → RESTRICTIVE
-        → ACTIVE_3 → ACTIVE_2 → ACTIVE_1 → RELAXED
-```
+Synthetic CBR was 0% for 3 s, 35% for 3 s, 45% for 3 s, 55% for 3 s, 80% for
+6 s, then 0% for 24 s. Radio/transmission were real; no RF congestion was created.
+Telemetry progressed upward from UNKNOWN through all five states to RESTRICTIVE,
+then downward one state at a time to RELAXED. It produced 233 CAMs and showed
+nominal rates 6/12/18/24. EIRP offset +2.5 dB advertised 25 at configured 23 dBm
+with flooring. Default TID was 3; override TID was 7. Without NET, SHB extension
+bytes were zero.
 
-Il caso ha prodotto 233 CAM e mostrato tutti i rate nominali 6/12/18/24.
-L'offset EIRP di +2,5 dB ha prodotto 25 nel campo pubblicizzato, come previsto
-per potenza configurata 23 dBm e arrotondamento verso il basso. Il default ha
-TID 3; l'override ha TID 7. Senza NET i quattro byte dell'estensione sono zero.
+A separate binary analyzer checked CAM v2/id2, station ID 4316, GN SHB/BTP-B,
+hop limit, traffic class, lengths, lifetime, BTP port, TID and DCC-MCO. Observed
+model-based limits:
 
-Un secondo analizzatore binario, distinto dai test del codec, ha controllato
-header CAM v2/id2, station ID 4316, GN SHB/BTP-B, hop limit, traffic class,
-lunghezze, lifetime, porta BTP, TID ed estensione DCC-MCO. I limiti stimati
-osservati sono:
+- Maximum estimated Ton: **480 µs**.
+- Maximum estimated airtime in a rolling second: **4160 µs**.
+- Minimum TX-status spacing minus preceding estimated Ton: **43725.15 µs**.
 
-- Ton massimo stimato: **480 µs**.
-- Massimo stimato su finestra mobile di un secondo: **4160 µs**.
-- Minima distanza tra TX status meno Ton stimato precedente: **43725.15 µs**.
+These diagnostics use the 10 MHz OFDM model and TX-status timestamps. They do
+not measure actual channel timing or traffic outside this application's gate.
 
-Sono diagnostiche basate sul modello OFDM a 10 MHz e su timestamp dei TX status.
-Non dimostrano tempi effettivi sul canale o l'assenza di altre trasmissioni
-esterne al gate dell'applicazione.
+## Standards review at the time
 
-## Riesame degli standard
+The review used the fixed editions in [standards.md](standards.md).
+Software verification is distinct from certification.
 
-Il riesame riguarda il profilo e le versioni indicate in [standards.md](standards.md).
-"Verificato nel software" non equivale a una certificazione di conformità.
-
-| Area | Riferimento | Risultato ed evidenza |
+| Area | Reference | Result and boundary |
 | --- | --- | --- |
-| CAM: contenitori, UPER e dati indisponibili | EN 302 637-2 V1.4.1 §7, allegati A/B | Codec, vincoli coperti dai test, unità, LF e decodifica delle catture verificati. Dimensione variabile prevista dal formato. |
-| CAM: trigger, intervalli e LF | EN 302 637-2 §6.1.3 | Test su soglie e timer superati. La generazione ordinaria applica limiti 100–1000 ms; `--cam-force-100ms` è un esperimento, non la politica ordinaria. |
-| CAM: sicurezza | EN 302 637-2 §6.2.2.2 | **Lacuna certa**: CAM non firmati; mancano Authorization Tickets, BitmapSsp e firma TS 103 097. |
-| PathHistory | EN 302 637-2 §B.38 e SAE J2735 (2009) | Selettore geometrico VSC-A verificato su campioni; confronto completo con il testo SAE 2009 ancora aperto. Il valore 1 m è una calibrazione, non una soglia ETSI qui certificata. |
-| DCC reattivo | TS 102 687 V1.2.1 §5.3 | Transizioni adiacenti e risposta agli ingressi verificati in test e nella prova radio. La tabella del progetto è una scelta dichiarata; allegato A informativo. |
-| DCC adattivo | TS 102 687 §5.4 | Equazioni, filtro, saturazioni, coppie di campioni e fase UTC verificati nei test; esecuzione con e senza NET provata. Non è una misura di puntualità hard real-time. |
-| Entità CROSS/ACC/NET/FAC | TS 103 175 V1.1.1 §§5–7 | Contratti e integrazione verificati nel software. NET disabilitato resta una modalità locale sperimentale, non il profilo GN/ITS-G5 completo richiesto da REQ002. |
-| DCC_NET | TS 102 636-4-2 V1.4.1 §§5–7 | Parser, aggregazione, duplicati, wrap timestamp, expiry e integrazione testati nel software. Pubblicazione MCO verificata nelle catture. Scambio con nodo indipendente e interoperabilità restano da dimostrare. |
-| TC/UP/AC | TS 102 636-4-2 §8, tabella 4 | Default TC2/UP3 verificato. `--cam-priority 7` mantiene TC2 e quindi devia intenzionalmente dalla mappatura standard. |
-| Airtime, duty cycle e Toff | EN 302 571 V2.1.1 §4.2.10.2 | Limiti nel gate e modello coperti da test; valori stimati delle catture compatibili. **Conformità sul tempo in aria non dimostrata**. |
-| Misura CBR | EN 302 571 §4.2.10.1 | Survey e trattamento delle misure non valide testati. Non calibrati la soglia RF −85 dBm né l'accuratezza ±3% di un metodo equivalente. |
-| PHY, potenza ed EDCA | EN 302 663 V1.3.1; EN 302 571 | ACK/readback, OCB, TID e RATE verificati; potenza irradiata, modulazione effettiva, EDCA, sensibilità, emissioni e coesistenza DSRC non collaudati. |
+| CAM containers, UPER, unavailable data | EN 302 637-2 V1.4.1 §7, Annexes A/B | Covered codec constraints, units, LF and capture decoding passed; variable size is expected |
+| CAM triggers/timing/LF | EN 302 637-2 §6.1.3 | Threshold/timer tests passed; normal limits 100–1000 ms, forced mode experimental |
+| CAM security | EN 302 637-2 §6.2.2.2 | Missing signing, Authorization Tickets, BitmapSsp and TS 103 097 security |
+| PathHistory | EN 302 637-2 §B.38; SAE J2735 (2009) | VSC-A selection checked on sampled paths; complete SAE comparison still open; 1 m is calibration |
+| Reactive DCC | TS 102 687 V1.2.1 §5.3 | Adjacent transitions and response checked; project table is declared, Annex A informative |
+| Adaptive DCC | TS 102 687 §5.4 | Equations, filter, clamps, pairs/UTC slots tested; run with/without NET; no hard real-time claim |
+| CROSS/ACC/NET/FAC entities | TS 103 175 V1.1.1 §§5–7 | Contracts/integration checked; local-only mode does not satisfy the full GN/ITS-G5 REQ002 profile |
+| DCC_NET | TS 102 636-4-2 V1.4.1 §§5–7 | Parser, aggregation, duplicates, wrap, expiry and integration tested; MCO seen locally; independent exchange unproven |
+| TC/UP/AC | TS 102 636-4-2 §8, table 4 | Default TC2/UP3 checked; priority 7 retains TC2 and deliberately deviates |
+| Airtime/duty cycle/Toff | EN 302 571 V2.1.1 §4.2.10.2 | Model/gate tests and capture estimates consistent; physical conformity unproven |
+| CBR | EN 302 571 §4.2.10.1 | Survey/invalid-input handling tested; −85 dBm threshold and ±3% equivalent accuracy uncalibrated |
+| PHY/power/EDCA | EN 302 663 V1.3.1; EN 302 571 | ACK/readback, OCB, TID and RATE checked; actual modulation, EIRP, contention, sensitivity, emissions and coexistence untested here |
 
-Le mediane da fermo di circa 1006–1009 ms mostrano il jitter di esecuzione; i
-limiti ideali dei timer non costituiscono una garanzia temporale rigorosa del
-processo Linux. Il vincolo di costruzione di 50 ms è protetto dal codice con
-scarto in caso di sforamento, ma non è stata eseguita una misura esaustiva del
-worst case sotto carico. Nessuna cattura locale sostituisce una ricezione
-indipendente o una misura RF con incertezza dichiarata.
+Stationary medians around 1006–1009 ms show execution jitter; nominal timers do
+not guarantee strict Linux process timing. Construction taking 50 ms or more is
+discarded, but no exhaustive worst-case loaded measurement was performed.
+Local captures do not replace independent reception or RF uncertainty estimates.
 
-Il TST GN viene costruito con il tempo della generazione, mentre generationDeltaTime
-CAM usa il tempo RMC quando disponibile. L'allineamento completo delle semantiche
-EPV/acquisizione, incluse le regole della stazione ferma, resta da verificare nel
-profilo GN completo; il solo controllo delle unità ed epoch non chiude tale audit.
+GN TST uses generation time; CAM generationDeltaTime uses RMC time when present.
+Full EPV/acquisition semantics, including stationary rules, remained open; correct
+units and epoch alone do not close that audit.
 
-## Fonti primarie consultate
+## Primary references consulted
 
-- [EN 302 637-2 V1.4.1](https://www.etsi.org/deliver/etsi_en/302600_302699/30263702/01.04.01_60/en_30263702v010401p.pdf).
-- [TS 102 687 V1.2.1](https://www.etsi.org/deliver/etsi_ts/102600_102699/102687/01.02.01_60/ts_102687v010201p.pdf).
-- [TS 103 175 V1.1.1](https://www.etsi.org/deliver/etsi_ts/103100_103199/103175/01.01.01_60/ts_103175v010101p.pdf), scaricato direttamente dalla fonte ufficiale quando il lettore web non riusciva ad aprirlo.
-- [TS 102 636-4-2 V1.4.1](https://www.etsi.org/deliver/etsi_ts/102600_102699/1026360402/01.04.01_60/ts_1026360402v010401p.pdf).
-- [EN 302 636-4-1 V1.4.1](https://www.etsi.org/deliver/etsi_en/302600_302699/3026360401/01.04.01_60/en_3026360401v010401p.pdf).
-- [EN 302 663 V1.3.1](https://www.etsi.org/deliver/etsi_en/302600_302699/302663/01.03.01_60/en_302663v010301p.pdf).
-- [EN 302 571 V2.1.1](https://www.etsi.org/deliver/etsi_en/302500_302599/302571/02.01.01_60/en_302571v020101p.pdf).
+The editions and official URLs are retained in the [standards profile](standards.md):
+EN 302 637-2 V1.4.1, TS 102 687 V1.2.1, TS 103 175 V1.1.1,
+TS 102 636-4-2 V1.4.1, EN 302 636-4-1 V1.4.1, EN 302 663 V1.3.1,
+and EN 302 571 V2.1.1. TS 103 175 was downloaded from the official source when
+the web reader could not open it.
 
-## Evidenze e riproduzione
+## Evidence and reproduction
 
-Directory locali ignorate da Git:
+Ignored local directories:
 
 ```text
 build/cam-size-validation-20261119-162853/
 build/cam-size-validation-20261119-163203/
 build/cam-size-validation-20261119-163441/
-
 ```
 
-Contengono risultati JSON, audit binario indipendente, PCAP, TSV decodificati,
-log e telemetria per sessione. La prima contiene log della suite e sanitizer;
-la seconda contiene il controllo hardware e le fasi CBR; la terza contiene
-l'ingresso NMEA reale e il relativo riepilogo. Gli script di riproduzione sono
-salvati nelle tre directory. Richiedono privilegi e sono specifici di questo
-host; controllano prima l'assenza di un DCC concorrente e di altri utilizzatori
-della seriale. `make clean` elimina queste evidenze.
+They contain JSON, independent binary audit results, PCAPs, decoded TSVs, logs
+and per-session telemetry. The first includes suite/sanitizer logs; the second,
+hardware checks and CBR phases; the third, real NMEA input and summary.
+Reproduction scripts in these directories require privileges and this host's
+configuration; they check for another DCC instance or serial reader first.
+`make clean` deletes this evidence.
 
-In questa revisione non è stato modificato il codice di produzione: sono stati
-aggiunti i test casuali della geometria e rese esplicite le lacune di conformità
-nella documentazione.
+This historical revalidation changed no production code: it added randomized
+geometry tests and made conformity gaps explicit in documentation.

@@ -18,3 +18,7 @@ requires root. Successive snapshots slide the same 100 ms history:
 | d | records 4–13 | 22000 / 100000 | +1 window |
 
 To add a real capture, see [hardware verification](../../docs/cbr-htt.md#hardware-verification).
+
+These fixtures validate text/counter handling, not RF accuracy or firmware-window
+age. A valid newest record after a multi-window advance does not prove control
+continuity; see [HTT timing limitations](../../docs/cbr-htt.md#control-timing-limitations).
