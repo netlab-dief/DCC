@@ -1,6 +1,7 @@
 #include "../console_log.h"
 #include "cam_sender.h"
 #include "airtime_estimator.h"
+#include "tx_enqueue.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -57,7 +58,8 @@ bool Sender::transmit(AirtimeGate& gate, std::uint64_t estimate,
             const auto reservation = current_estimate ? current_estimate() : estimate;
             const auto admission = gate.reserve(reservation, AirtimeGate::Clock::now());
             if (admission.packet_id) {
-                // Once reserved, enqueue/account even if shutdown was requested.
+                // Account every successful enqueue, including a concurrent stop.
+                // Cancellation before enqueue leaves the reservation closed.
                 const auto started = AirtimeGate::Clock::now();
                 send_once();
                 const auto completed = AirtimeGate::Clock::now();
@@ -69,6 +71,8 @@ bool Sender::transmit(AirtimeGate& gate, std::uint64_t estimate,
             }
             std::this_thread::sleep_for(std::min(admission.retry_after, std::chrono::microseconds(10000)));
         }
+        return false;
+    } catch (const EnqueueCancelled&) {
         return false;
     } catch (...) {
         if (telemetry) telemetry->count(Telemetry::Event::tx_error);
@@ -115,7 +119,7 @@ ifreq interface_request(const std::string& name) {
 // Historical path: radiotap injection on a monitor of the controlled PHY.
 TxSocket open_monitor(const std::string& name) {
     TxSocket out;
-    out.fd = std::make_unique<Fd>(socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL)));
+    out.fd = std::make_unique<Fd>(socket(AF_PACKET, SOCK_RAW | SOCK_NONBLOCK, htons(ETH_P_ALL)));
     auto request = interface_request(name);
     checked(ioctl(out.fd->value, SIOCGIFINDEX, &request) == 0, "CAM interface index");
     out.destination.sll_family = AF_PACKET;
@@ -138,7 +142,7 @@ TxSocket open_monitor(const std::string& name) {
 // the 802.11 header and LLC/SNAP. Protocol 0: TX-only, no receive queue.
 TxSocket open_ocb(const std::string& name, std::uint8_t priority) {
     TxSocket out;
-    out.fd = std::make_unique<Fd>(socket(AF_PACKET, SOCK_RAW, 0));
+    out.fd = std::make_unique<Fd>(socket(AF_PACKET, SOCK_RAW | SOCK_NONBLOCK, 0));
     auto request = interface_request(name);
     checked(ioctl(out.fd->value, SIOCGIFINDEX, &request) == 0, ("CAM OCB interface " + name + " index").c_str());
     out.destination.sll_family = AF_PACKET;
@@ -231,21 +235,23 @@ void Sender::run() {
                 auto injected_at = selected_since;
                 const bool sent = transmit(gate_, 1, [&] {
                     if (!selected) throw std::runtime_error("CAM missing after admission");
-                    auto enqueue = [&] {
-                        // NET dispatch may wait for an in-flight power update.
-                        // Recheck expiry and lifetime after that wait, under its lock.
-                        if (!prepare(*selected))
-                            throw std::runtime_error("CAM expired after admission; reservation remains closed");
-                        injected_at = AirtimeGate::Clock::now();
-                        const auto& bytes = selected->frame.bytes;
-                        const auto written = sendto(radio.value, bytes.data(), bytes.size(), 0,
-                            reinterpret_cast<sockaddr*>(&destination), sizeof(destination));
-                        checked(written >= 0, "CAM send");
-                        if (written != static_cast<ssize_t>(bytes.size()))
-                            throw std::runtime_error("Incomplete CAM driver enqueue");
-                    };
-                    if (dispatch_) dispatch_(selected->frame, enqueue);
-                    else enqueue();
+                    enqueue_with_retry(stopping_, [&](auto deadline) {
+                        bool submitted = false;
+                        auto enqueue = [&] {
+                            // Dispatch reacquires the radio lock and revalidates DCC
+                            // on EVERY attempt. Never wait for queue space under it.
+                            check_enqueue_deadline(stopping_, deadline);
+                            if (!prepare(*selected))
+                                throw std::runtime_error("CAM expired after admission; reservation remains closed");
+                            injected_at = AirtimeGate::Clock::now();
+                            const auto& bytes = selected->frame.bytes;
+                            submitted = try_send_datagram(radio.value, bytes.data(), bytes.size(),
+                                reinterpret_cast<sockaddr*>(&destination), sizeof(destination));
+                        };
+                        if (dispatch_) dispatch_(selected->frame, enqueue);
+                        else enqueue();
+                        return submitted;
+                    });
                     // sendto() success: handed to the kernel, not a PHY TX confirmation.
                     telemetry_.submitted(
                         std::chrono::duration<double, std::milli>(injected_at - selected->generated_at).count(),

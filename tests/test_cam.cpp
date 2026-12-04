@@ -2,6 +2,7 @@
 #include "cam/cam_sender.h"
 #include "net/dcc_net.h"
 #include "common/its_time.h"
+#include "cam/tx_enqueue.h"
 extern "C" {
 #include "CAM.h"
 #include "per_decoder.h"
@@ -14,6 +15,7 @@ extern "C" {
 #include <cstdio>
 #include <fstream>
 #include <sstream>
+#include <unistd.h>
 
 namespace {
 void require(bool ok, const char* message) {
@@ -215,6 +217,161 @@ void test_admission() {
     require(cam::Sender::transmit(variable_size, 1, [] {}, stopping,
         [] { return true; }, [] { return 2000; }), "reserve size of selected CAM including LF");
     require(variable_size.suggested_interval_ms() == 67, "reservation uses selected packet rather than stale size estimate");
+}
+
+struct DatagramPair {
+    int fd[2]{-1, -1};
+    DatagramPair() {
+        require(socketpair(AF_UNIX, SOCK_DGRAM, 0, fd) == 0, "create TX backpressure test sockets");
+        const int buffer = 4096;
+        require(setsockopt(fd[0], SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer)) == 0, "limit test send buffer");
+    }
+    ~DatagramPair() { close(fd[0]); close(fd[1]); }
+    void fill() {
+        const std::array<char, 1024> data{};
+        for (int i = 0; i < 10000; ++i)
+            if (!cam::try_send_datagram(fd[0], data.data(), data.size(), nullptr, 0)) return;
+        require(false, "test socket must reach real backpressure");
+    }
+    void drain() {
+        char data[2048];
+        while (recv(fd[1], data, sizeof(data), MSG_DONTWAIT) >= 0) {}
+        require(errno == EAGAIN || errno == EWOULDBLOCK, "drain socket until empty");
+    }
+    bool send() {
+        const std::array<char, 1024> data{42};
+        return cam::try_send_datagram(fd[0], data.data(), data.size(), nullptr, 0);
+    }
+};
+
+void test_bounded_driver_enqueue() {
+    using namespace std::chrono_literals;
+    DatagramPair sockets;
+    sockets.fill();
+    std::atomic<bool> stopping{false};
+    AirtimeGate gate;
+    cam::Telemetry telemetry;
+    gate.configure(0.03, 25ms, AirtimeGate::Clock::now());
+    const auto started = cam::EnqueueClock::now();
+    bool timed_out = false;
+    try {
+        cam::Sender::transmit(gate, 500, [&] {
+            cam::enqueue_with_retry(stopping, [&](auto deadline) {
+                cam::check_enqueue_deadline(stopping, deadline);
+                return sockets.send();
+            });
+        }, stopping, {}, {}, &telemetry);
+    } catch (const std::runtime_error& error) {
+        timed_out = std::string(error.what()) == "CAM driver enqueue timed out";
+    }
+    const auto elapsed = cam::EnqueueClock::now() - started;
+    require(timed_out && elapsed >= cam::tx_enqueue_timeout && elapsed < 1s,
+        "a full socket times out instead of blocking TX indefinitely");
+    require(telemetry.snapshot().accounted == 0 && telemetry.snapshot().tx_errors == 1 &&
+        !gate.feedback().forwarded_at, "timeout never fabricates successful enqueue accounting");
+    gate.configure(0.03, 25ms, AirtimeGate::Clock::now());
+    require(!gate.reserve(500, AirtimeGate::Clock::now()).packet_id, "timeout preserves the closed reservation");
+
+    AirtimeGate cancelled;
+    cam::Telemetry cancelled_telemetry;
+    cancelled.configure(0.03, 25ms, AirtimeGate::Clock::now());
+    std::promise<void> waiting;
+    auto waiting_signal = waiting.get_future();
+    auto tx = std::async(std::launch::async, [&] {
+        bool first = true;
+        return cam::Sender::transmit(cancelled, 500, [&] {
+            cam::enqueue_with_retry(stopping, [&](auto) {
+                if (first) { first = false; waiting.set_value(); }
+                return sockets.send();
+            }, 2s);
+        }, stopping, {}, {}, &cancelled_telemetry);
+    });
+    require(waiting_signal.wait_for(1s) == std::future_status::ready, "TX reached a full socket before stop");
+    stopping = true;
+    require(tx.wait_for(500ms) == std::future_status::ready && !tx.get(),
+        "stop interrupts queue retry well before its timeout");
+    require(cancelled_telemetry.snapshot().accounted == 0 && cancelled_telemetry.snapshot().tx_errors == 0,
+        "cancellation before enqueue is neither a TX success nor an error");
+    require(!cancelled.reserve(500, AirtimeGate::Clock::now()).packet_id, "cancelled reservation stays closed");
+
+    stopping = false;
+    sockets.drain();
+    AirtimeGate completed;
+    cam::Telemetry completed_telemetry;
+    completed.configure(0.03, 25ms, AirtimeGate::Clock::now());
+    require(cam::Sender::transmit(completed, 500, [&] {
+        cam::enqueue_with_retry(stopping, [&](auto) {
+            const bool sent = sockets.send();
+            if (sent) stopping = true; // Stop racing with an already successful send.
+            return sent;
+        });
+        completed_telemetry.submitted(0, 0);
+    }, stopping, {}, {}, &completed_telemetry), "successful enqueue still finishes accounting during shutdown");
+    require(completed_telemetry.snapshot().submitted == 1 && completed_telemetry.snapshot().accounted == 1 &&
+        completed_telemetry.snapshot().tx_errors == 0, "successful send is accounted exactly once despite stop");
+}
+
+void test_driver_enqueue_recovery_and_expiry() {
+    using namespace std::chrono_literals;
+    DatagramPair sockets;
+    sockets.fill();
+    std::atomic<bool> stopping{false};
+    AirtimeGate gate;
+    cam::Telemetry telemetry;
+    gate.configure(0.03, 25ms, AirtimeGate::Clock::now());
+    std::promise<void> waiting;
+    auto waiting_signal = waiting.get_future();
+    auto tx = std::async(std::launch::async, [&] {
+        bool first = true;
+        return cam::Sender::transmit(gate, 500, [&] {
+            cam::enqueue_with_retry(stopping, [&](auto) {
+                const bool sent = sockets.send();
+                if (!sent && first) { first = false; waiting.set_value(); }
+                return sent;
+            }, 2s);
+            telemetry.submitted(0, 0);
+        }, stopping, {}, {}, &telemetry);
+    });
+    require(waiting_signal.wait_for(1s) == std::future_status::ready, "recovery test reached backpressure");
+    sockets.drain();
+    require(tx.wait_for(1s) == std::future_status::ready && tx.get(), "TX resumes once queue space becomes available");
+    require(telemetry.snapshot().submitted == 1 && telemetry.snapshot().accounted == 1 &&
+        telemetry.snapshot().tx_errors == 0, "retry enqueues and accounts only one CAM");
+
+    sockets.fill();
+    const auto now = cam::EnqueueClock::now();
+    cam::GenerationBuffer buffer(4316, {1, 2, 3, 4, 5, 6});
+    require(buffer.generate({}, now, 100000, 100, now + 90ms), "construct CAM with a short source lifetime");
+    auto packet = *buffer.latest(now);
+    AirtimeGate expired;
+    cam::Telemetry expired_telemetry;
+    expired.configure(0.03, 25ms, cam::EnqueueClock::now());
+    bool rejected = false;
+    try {
+        cam::Sender::transmit(expired, 500, [&] {
+            cam::enqueue_with_retry(stopping, [&](auto deadline) {
+                cam::check_enqueue_deadline(stopping, deadline);
+                if (!packet.prepare_for_tx(cam::EnqueueClock::now(), 0))
+                    throw std::runtime_error("CAM expired during queue retry");
+                return sockets.send();
+            }, 2s);
+        }, stopping, {}, {}, &expired_telemetry);
+    } catch (const std::runtime_error& error) {
+        rejected = std::string(error.what()) == "CAM expired during queue retry";
+    }
+    require(rejected && expired_telemetry.snapshot().accounted == 0,
+        "every retry rechecks CAM lifetime instead of sending expired data");
+
+    int attempts = 0;
+    try {
+        cam::enqueue_with_retry(stopping, [&](auto) {
+            ++attempts;
+            const char byte = 0;
+            return cam::try_send_datagram(-1, &byte, 1, nullptr, 0);
+        });
+        require(false, "invalid socket must fail");
+    } catch (const std::runtime_error&) {}
+    require(attempts == 1, "permanent socket errors are not retried as queue congestion");
 }
 
 void test_generation_timing() {
@@ -778,6 +935,7 @@ int main() {
     test_its_clock();
     test_gn_speed_mapping();
     test_position(); test_encoding(); test_admission(); test_generation_timing();
+    test_bounded_driver_enqueue(); test_driver_enqueue_recovery_and_expiry();
     test_generation_policy(); test_generation_buffer(); test_low_frequency_encoding();
     test_generation_during_driver_enqueue();
     test_concise_history_in_cam();

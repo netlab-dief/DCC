@@ -65,6 +65,7 @@ public:
 
     // Callback enqueues once. ACCOUNT charges the reserved bitrate-based estimate.
     // Exceptions deliberately leave any outstanding reservation closed.
+    // Cancellation before enqueue returns false without ACCOUNT or a TX error.
     static bool transmit(AirtimeGate& gate, std::uint64_t estimate,
         const std::function<void()>& send_once, const std::atomic<bool>& stopping,
         const std::function<bool()>& ready = {},

@@ -102,6 +102,14 @@ mutexes. No controller or NET-state lock is held during radio I/O. Cached radio
 requests avoid repeated Netlink configuration for unchanged values. NET requires
 configured-power readback before admission. A failed configuration/readback
 closes admission and propagates through `check_cam()` even with CAM disabled.
+CAM enqueue is nonblocking on both transports. A full queue is retried at 5 ms
+intervals with a 50 ms deadline; retry waits do not hold the ACC radio mutex.
+Every attempt goes through dispatch again to revalidate DCC and refresh the GN
+extension, then checks shutdown, deadline and CAM lifetime under the radio lock.
+A timeout propagates as a TX failure with the outstanding reservation closed;
+cancellation before enqueue returns without accounting or a TX error. Successful
+enqueue is accounted even if shutdown was requested concurrently. These bounds
+limit queue-space retry; they do not replace the radio configuration I/O bounds.
 Rate configuration targets the survey/power interface, or the OCB TX interface
 with `--cam-tx-ocb` (power and multicast rate are per virtual interface).
 CAM frames carry an explicit `tx::Frame` encapsulation (radiotap/802.11 or

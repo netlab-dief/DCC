@@ -2,6 +2,7 @@
 #include "dcc/dcc_cross.h"
 #include "dcc/dcc_facilities.h"
 #include "net/dcc_network.h"
+#include "cam/tx_enqueue.h"
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -236,6 +237,59 @@ void test_access_boundary() {
     require(!access.ready(), "slow configuration never extends sample validity");
     access.stop();
 }
+void test_queue_retry_releases_radio_and_revalidates() {
+    auto radio = std::make_unique<FakeRadio>();
+    auto* hardware = radio.get();
+    DccAccess access(std::move(radio));
+    access.start();
+    std::uint64_t cursor = 0;
+    for (int i = 0; i < 10; ++i) {
+        const auto local = access.wait_local(cursor);
+        if (local && local->fresh(Clock::now())) break;
+    }
+    dcc::AccessControl control;
+    control.valid = true;
+    control.valid_until = Clock::now() + 2s;
+    access.apply(control);
+    require(access.ready(), "radio ready for queue retry regression");
+    const auto ticket = access.admission().reserve(500, Clock::now());
+    require(ticket.packet_id, "queue retry keeps a real outstanding admission");
+    std::atomic<bool> stopping{false};
+    std::promise<void> waiting;
+    auto waiting_signal = waiting.get_future();
+    auto tx = std::async(std::launch::async, [&] {
+        bool first = true;
+        tx::Frame frame;
+        try {
+            cam::enqueue_with_retry(stopping, [&](auto deadline) {
+                access.dispatch(frame, [&] {
+                    cam::check_enqueue_deadline(stopping, deadline);
+                    if (first) { first = false; waiting.set_value(); }
+                    // A nonblocking datagram attempt returned EAGAIN.
+                });
+                return false;
+            }, 2s);
+        } catch (const std::runtime_error& error) {
+            return std::string(error.what()).find("expired after admission") != std::string::npos;
+        }
+        return false;
+    });
+    require(waiting_signal.wait_for(1s) == std::future_status::ready, "TX reached retry under the radio lock");
+    auto configure = std::async(std::launch::async, [&] {
+        control.power_limit_dbm = 19;
+        access.apply(control);
+        access.disable();
+    });
+    require(configure.wait_for(500ms) == std::future_status::ready,
+        "queue retry does not hold the radio mutex while waiting");
+    configure.get();
+    require(hardware->configurations == 2, "radio reconfigured before TX queue retry ended");
+    require(tx.wait_for(500ms) == std::future_status::ready && tx.get(),
+        "the next attempt revalidates DCC and refuses a disabled gate");
+    require(!access.feedback().forwarded_at && !access.admission().reserve(500, Clock::now()).packet_id,
+        "invalidated retry leaves the reservation closed without TX accounting");
+    access.stop();
+}
 }
 int main() {
     test_adaptive_ports();
@@ -245,5 +299,6 @@ int main() {
     test_resources_and_facilities();
     test_shared_gate();
     test_access_boundary();
+    test_queue_retry_releases_radio_and_revalidates();
     std::cout << "All DCC architecture integration tests passed\n";
 }

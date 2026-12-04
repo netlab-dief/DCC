@@ -172,6 +172,19 @@ remaining are dropped. These checks do not measure kernel/driver queue time.
 The 1000 ms generation bound does not force the gate to open or erase airtime
 debt.
 
+Both TX transports use nonblocking sockets and `MSG_DONTWAIT`. Queue congestion
+(`EAGAIN`/`EWOULDBLOCK`/`ENOBUFS`) and interrupted attempts (`EINTR`) are retried
+every 5 ms for at most 50 ms. Retry waits release the radio mutex; each attempt
+reacquires it and rechecks DCC validity, shutdown, enqueue deadline and CAM
+lifetime before sending. Radio configuration may have its own I/O delay; the
+enqueue deadline is checked again after acquiring the lock.
+
+A persistent queue timeout is reported as a TX error and stops the sender through
+the existing worker error path. Its outstanding reservation remains closed and
+no airtime is accounted. Shutdown before enqueue cancels the retry without a TX
+error; an enqueue that already succeeded is still accounted exactly once.
+`Send_Mean_ms` includes retry waits as well as dispatch/enqueue time.
+
 The low-frequency container is included in the first CAM and the first generation
 at least 500 ms after its previous inclusion. It does not trigger an independent
 send at 500 ms. If its pending CAM is replaced, the replacement retains the
